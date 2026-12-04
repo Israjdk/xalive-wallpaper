@@ -46,6 +46,38 @@ The desktop icons shown are sample launchers, not real ones. The wallpapers are
 third-party artwork used only to demonstrate the app; they are not included in
 this repository.
 
+## What's new in 1.2.0
+
+### Added
+
+- A native Steam Workshop gallery with QR sign-in, item details, one-click
+  subscription through Steam, and a remembered session while it remains valid.
+- Animated previews for Workshop items that provide them, previews generated
+  from installed subscribed videos, and a selected-item preview. Static and
+  unavailable previews are identified; off-screen previews pause to save work.
+- Cache controls, compact Workshop navigation, square gallery cards with 4:3
+  previews, and previous/next navigation in the wallpaper selection panel.
+- Fullscreen controls (**F11** to toggle, **Escape** to exit), preserving
+  maximized or fullscreen state while navigating the Workshop.
+- Safer multi-monitor handling, regression tests, an x86_64 AppImage, and
+  automated GitHub release builds for AppImage, Debian, and Arch.
+
+### Changed
+
+- Workshop controls for **Subscribed** and **Explore** now open from a compact
+  dropdown in the left navigation instead of occupying the page header.
+- Wallpaper windows use X11 desktop-window stacking to stay behind regular
+  applications without acting as docks or changing the display layout.
+
+### Removed
+
+- The API-key setup and SteamCMD username/password/direct-download workflow.
+  Xalive now asks Steam to subscribe, and Steam with Wallpaper Engine handles
+  the download. Old SteamCMD session files are left untouched but are no longer
+  used.
+
+See [CHANGELOG.md](CHANGELOG.md) for the complete 1.2.0 release notes.
+
 ## Performance
 
 Measured over 40 seconds of playback, with the wallpaper visible, on a laptop
