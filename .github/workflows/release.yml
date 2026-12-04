@@ -42,13 +42,15 @@ jobs:
             squashfs-tools \
             strace \
             wmctrl \
+            xauth \
             x11-xserver-utils \
             xfconf \
+            xvfb \
             zstd \
             zsync
 
       - name: Run tests
-        run: python3 -m unittest discover -s tests
+        run: xvfb-run -a python3 -m unittest discover -s tests
 
       - name: Build Debian and Arch packages
         run: packaging/build.sh "$VERSION"
