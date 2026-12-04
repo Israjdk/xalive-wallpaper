@@ -32,6 +32,11 @@
 - Wallpaper windows use X11 desktop-window stacking so they stay behind normal
   applications without acting as docks or changing the display layout.
 
+### Compatibility
+
+- Tested on CachyOS, with distribution-specific issues fixed. Linux Mint XFCE
+  (X11) is also expected to work well.
+
 ### Removed
 
 - The Steam API-key setup and SteamCMD username/password/direct-download flow.

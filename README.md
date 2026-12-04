@@ -142,9 +142,10 @@ Xalive is plain Python (GTK 3 + mpv) running on X11, so it should work on
 practically any Linux distribution: you only need to install the dependencies
 with your distribution's package manager (see [Requirements](#requirements)).
 
-It has only been tested on **Linux Mint XFCE (X11)**. Other X11 desktops have
-not been tested, and window stacking differs between window managers, so the
-result may vary there. Wayland is not supported.
+Tested on **CachyOS** and **Linux Mint XFCE (X11)**, with CachyOS-specific
+compatibility issues fixed. Xalive should work well on Mint XFCE. Other X11
+desktops have not been tested, and window stacking differs between window
+managers, so the result may vary there. Wayland is not supported.
 
 ## How it works
 
