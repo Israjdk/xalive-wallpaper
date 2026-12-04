@@ -1,0 +1,93 @@
+name: Build and release packages
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  packages:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set package version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="1.2.0.dev${GITHUB_RUN_NUMBER}"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install build and runtime dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            desktop-file-utils \
+            fakeroot \
+            gir1.2-ayatanaappindicator3-0.1 \
+            gir1.2-gtk-3.0 \
+            gir1.2-webkit2-4.0 \
+            libfuse2 \
+            mpv \
+            patchelf \
+            python3-gi \
+            python3-pip \
+            python3-setuptools \
+            squashfs-tools \
+            strace \
+            wmctrl \
+            x11-xserver-utils \
+            xfconf \
+            zstd \
+            zsync
+
+      - name: Run tests
+        run: python3 -m unittest discover -s tests
+
+      - name: Build Debian and Arch packages
+        run: packaging/build.sh "$VERSION"
+
+      - name: Download appimage-builder
+        run: |
+          curl --fail --location --retry 3 \
+            https://github.com/AppImageCrafters/appimage-builder/releases/download/v1.1.0/appimage-builder-1.1.0-x86_64.AppImage \
+            --output "$RUNNER_TEMP/appimage-builder"
+          chmod 755 "$RUNNER_TEMP/appimage-builder"
+          echo "APPIMAGE_BUILDER=$RUNNER_TEMP/appimage-builder" >> "$GITHUB_ENV"
+
+      - name: Build AppImage
+        run: packaging/build-appimage.sh "$VERSION"
+
+      - name: Validate release packages
+        run: |
+          dpkg-deb --info "dist/xalive_${VERSION}_all.deb"
+          tar --zstd -tf "dist/xalive-${VERSION}-1-any.pkg.tar.zst" >/dev/null
+          file "dist/xalive-${VERSION}-x86_64.AppImage"
+          test -x "dist/xalive-${VERSION}-x86_64.AppImage"
+
+      - name: Upload build artifacts
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: xalive-${{ env.VERSION }}-packages
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --title "Xalive $VERSION" \
+              --generate-notes
+          fi

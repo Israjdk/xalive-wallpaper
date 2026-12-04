@@ -1,5 +1,11 @@
 import ctypes, ctypes.util
 
+_X_ERROR_HANDLER_TYPE = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p
+)
+_X_ERROR_HANDLER = _X_ERROR_HANDLER_TYPE(lambda *_: 0)
+
+
 class XProps:
     """Minimal libX11 reader for window manager properties, without spawning xprop."""
 
@@ -25,11 +31,9 @@ class XProps:
             ctypes.POINTER(ctypes.c_void_p),
         ]
         x.XSetErrorHandler.restype = ctypes.c_void_p
+        x.XSetErrorHandler.argtypes = [_X_ERROR_HANDLER_TYPE]
         # Windows can vanish between listing and querying; ignore those X errors.
-        self._handler = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(
-            lambda *_: 0
-        )
-        x.XSetErrorHandler(self._handler)
+        x.XSetErrorHandler(_X_ERROR_HANDLER)
         self.display = x.XOpenDisplay(None)
         if not self.display:
             raise OSError("cannot open X display")

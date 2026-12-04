@@ -30,16 +30,22 @@ FPS_LIMITS = (0, 60, 30, 24, 15)
 FADE_SECONDS = 0.7
 ICON_SIZE_MIN = 24
 ICON_SIZE_MAX = 128
-WORKSHOP_THUMB_SIZE = 150
-THUMB_WIDTH = 144
-GALLERY_THUMB_WIDTH = 190
-GALLERY_THUMB_HEIGHT = 107
-THUMB_HEIGHT = 81
+THUMB_WIDTH = 112
+THUMBNAIL_FRAME_COUNT = 4
+GALLERY_THUMB_WIDTH = 164
+GALLERY_THUMB_HEIGHT = 92
+WORKSHOP_THUMB_WIDTH = 120
+WORKSHOP_THUMB_HEIGHT = 90
+THUMB_HEIGHT = 84
 THUMB_CACHE = (
     Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     / "xalive"
     / "thumbs"
 )
+PREVIEW_CACHE = THUMB_CACHE.parent / "previews"
+PREVIEW_CACHE_LIMIT = 128 * 1024 * 1024
+PREVIEW_DATA_LIMIT = 8 * 1024 * 1024
+PREVIEW_CACHE_LOCK = threading.Lock()
 BROWSER_SITES = [
     ("MoeWalls", "https://moewalls.com/"),
     ("MyLiveWallpapers", "https://mylivewallpapers.com/"),
@@ -50,6 +56,74 @@ BROWSER_SITES = [
 VIDEO_EXTENSIONS = {
     ".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ogv", ".wmv", ".flv", ".mpg", ".mpeg",
 }
+
+
+def preview_cache_size(cache_dir=PREVIEW_CACHE, extra_dirs=()):
+    with PREVIEW_CACHE_LOCK:
+        size = 0
+        for directory in (cache_dir, *extra_dirs):
+            if directory.is_dir():
+                size += sum(
+                    entry.stat().st_size
+                    for entry in directory.iterdir()
+                    if entry.is_file() and not entry.is_symlink()
+                )
+        return size
+
+
+def clear_preview_cache(cache_dir=PREVIEW_CACHE, extra_dirs=()):
+    with PREVIEW_CACHE_LOCK:
+        for directory in (cache_dir, *extra_dirs):
+            if directory.exists():
+                shutil.rmtree(directory)
+
+
+def _trim_preview_cache(cache_dir):
+    files = [
+        entry
+        for entry in cache_dir.iterdir()
+        if entry.is_file() and not entry.is_symlink()
+    ]
+    size = sum(entry.stat().st_size for entry in files)
+    for entry in sorted(files, key=lambda path: path.stat().st_atime_ns):
+        if size <= PREVIEW_CACHE_LIMIT:
+            break
+        size -= entry.stat().st_size
+        entry.unlink()
+
+
+def cached_preview_data(url, loader, enabled=True, cache_dir=PREVIEW_CACHE):
+    cache_path = cache_dir / (hashlib.sha256(url.encode("utf-8")).hexdigest() + ".bin")
+    if enabled:
+        with PREVIEW_CACHE_LOCK:
+            try:
+                data = cache_path.read_bytes()
+            except FileNotFoundError:
+                pass
+            else:
+                if len(data) > PREVIEW_DATA_LIMIT:
+                    raise ValueError("Cached preview is too large")
+                os.utime(cache_path, None)
+                return data
+
+    data = loader()
+    if not isinstance(data, bytes):
+        raise ValueError("Preview loader returned invalid data")
+    if len(data) > PREVIEW_DATA_LIMIT:
+        raise ValueError("Preview image is too large to cache")
+    if enabled:
+        with PREVIEW_CACHE_LOCK:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            temporary = cache_path.with_name(
+                f".{cache_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+            )
+            try:
+                temporary.write_bytes(data)
+                os.replace(temporary, cache_path)
+                _trim_preview_cache(cache_dir)
+            finally:
+                temporary.unlink(missing_ok=True)
+    return data
 
 
 MODE_PATTERN = re.compile(r"\d{3,5}x\d{3,5}(?:_\d+(?:\.\d+)?)?")
@@ -102,6 +176,11 @@ def query_outputs():
 
 
 def set_output_mode(name, mode):
+    output = next(
+        (item for item in query_outputs() if item["name"] == name), None
+    )
+    if output is None or output["geometry"] is None:
+        return False, f"{name} is not an active monitor"
     try:
         result = subprocess.run(
             ["xrandr", "--output", name, "--mode", mode],
@@ -116,11 +195,20 @@ def set_output_mode(name, mode):
 
 def apply_saved_modes(preferences):
     for output in query_outputs():
+        if output["geometry"] is None:
+            continue
         mode = preferences.data["monitor_modes"].get(output["name"])
         if mode and mode in output["modes"] and mode != output["mode"]:
             ok, message = set_output_mode(output["name"], mode)
             if not ok:
                 print(f"Could not set {output['name']} to {mode}: {message}", file=sys.stderr)
+
+
+def configure_steam_cookie_storage(cookie_manager, webkit, data_home):
+    cookie_manager.set_persistent_storage(
+        str(Path(data_home) / "cookies.sqlite"),
+        webkit.CookiePersistentStorage.SQLITE,
+    )
 
 
 class WallpaperPreferences:
@@ -156,12 +244,10 @@ class WallpaperPreferences:
             "transition": True,
             "per_desktop": False,
             "desktop_videos": {},
-            "steam_api_key": "",
-            "workshop_adult": True,
-            "steam_user": "",
             "steam_folders": [],
             "monitor_modes": {},
             "monitor_videos": {},
+            "preview_cache": True,
         }
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
@@ -205,20 +291,12 @@ class WallpaperPreferences:
                 self.data["last_fit"] = saved["last_fit"]
             if saved.get("language") in ("auto", "es", "en"):
                 self.data["language"] = saved["language"]
-            steam_user = saved.get("steam_user")
-            if isinstance(steam_user, str) and (
-                not steam_user or workshop.USER_PATTERN.fullmatch(steam_user)
-            ):
-                self.data["steam_user"] = steam_user
             folders = saved.get("steam_folders")
             if isinstance(folders, list):
                 self.data["steam_folders"] = [
                     folder for folder in folders if isinstance(folder, str) and folder
                 ]
-            key_text = saved.get("steam_api_key")
-            if isinstance(key_text, str) and re.fullmatch(r"[0-9A-Fa-f]{32}", key_text):
-                self.data["steam_api_key"] = key_text
-            for key in ("restore_last", "last_audio", "show_icons", "workshop_adult"):
+            for key in ("restore_last", "last_audio", "show_icons", "preview_cache"):
                 if isinstance(saved.get(key), bool):
                     self.data[key] = saved[key]
             modes = saved.get("monitor_modes")
@@ -1235,11 +1313,18 @@ class WallpaperController:
         screen.connect("monitors-changed", self.on_screen_changed)
 
     def layout_signature(self):
-        monitors = []
+        return tuple(sorted(self.active_monitor_areas()))
+
+    def active_monitor_areas(self):
+        areas = {}
         for index in range(self.display.get_n_monitors()):
-            geometry = self.display.get_monitor(index).get_geometry()
-            monitors.append((geometry.x, geometry.y, geometry.width, geometry.height))
-        return tuple(sorted(set(monitors)))
+            monitor = self.display.get_monitor(index)
+            geometry = monitor.get_geometry()
+            if geometry.width <= 0 or geometry.height <= 0:
+                continue
+            area = (geometry.x, geometry.y, geometry.width, geometry.height)
+            areas.setdefault(area, []).append(monitor.get_model())
+        return areas
 
     def on_screen_changed(self, *_args):
         if self.layout_timer_id is not None:
@@ -1361,12 +1446,7 @@ class WallpaperController:
         fps_limit = preferences.data["fps_limit"]
         volume = preferences.data["volume"]
         # Mirrored monitors share one area, so they share one player.
-        areas = {}
-        for monitor_index in range(self.display.get_n_monitors()):
-            monitor = self.display.get_monitor(monitor_index)
-            geometry = monitor.get_geometry()
-            area = (geometry.x, geometry.y, geometry.width, geometry.height)
-            areas.setdefault(area, []).append(monitor.get_model())
+        areas = self.active_monitor_areas()
         monitor_videos = preferences.data["monitor_videos"]
         for area, names in areas.items():
             geometry = self.Gdk.Rectangle()
@@ -1383,7 +1463,7 @@ class WallpaperController:
             window.set_wmclass("xalive-layer", "Xalive-layer")
             window.set_decorated(False)
             window.set_app_paintable(True)
-            window.set_type_hint(self.Gdk.WindowTypeHint.DOCK)
+            window.set_type_hint(self.Gdk.WindowTypeHint.DESKTOP)
             window.stick()
             window.set_skip_taskbar_hint(True)
             window.set_skip_pager_hint(True)
@@ -1805,6 +1885,7 @@ class WallpaperApp:
         self.Gdk = controller.Gdk
         self.controller = controller
         self.preferences = preferences
+        self.preview_cache_status_source = None
         self.quiet_start = False
         self.pick_desktop = None
         self.video = initial_video
@@ -1812,12 +1893,17 @@ class WallpaperApp:
             last = Path(preferences.data["last_video"])
             self.video = last if last.is_file() else None
         self.icon_size = preferences.data["icon_size"]
+        self.active_flow = None
         self.window = Gtk.Window(title="Xalive Wallpaper")
         self.window.set_icon_name("video-display")
-        self.window.set_default_size(900, 620)
+        self.window.set_default_size(980, 600)
+        self.window.set_resizable(True)
         self.window.set_border_width(0)
         self.window.set_position(Gtk.WindowPosition.CENTER)
+        self.window.get_style_context().add_class("xalive-window")
+        self.window.add_events(self.Gdk.EventMask.KEY_PRESS_MASK)
         self.window.connect("delete-event", self.on_close)
+        self.window.connect("key-press-event", self.on_window_key_press)
         self.controller.on_stopped = self.on_stopped
         self.controller.on_error = self.show_error
         self.controller.on_desktop_changed = self.on_desktop_changed
@@ -1826,51 +1912,316 @@ class WallpaperApp:
         header.set_title("Xalive Wallpaper")
         header.set_subtitle(tr("Fondos animados para tu escritorio"))
         header.set_show_close_button(True)
+        self.fullscreen_button = Gtk.Button.new_from_icon_name(
+            "view-fullscreen-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.fullscreen_button.set_tooltip_text(
+            tr("Pantalla completa (F11; Escape para salir)")
+        )
+        self.fullscreen_button.connect("clicked", self.toggle_fullscreen)
+        header.pack_end(self.fullscreen_button)
         self.window.set_titlebar(header)
 
-        compact = Gtk.CssProvider()
-        compact.load_from_data(
-            b"button { padding: 2px 9px; min-height: 0; min-width: 0; }"
-            b" notebook tab { padding: 3px 10px; }"
-            b" entry { min-height: 0; padding: 3px 6px; }"
-            b" .thumb-title { font-size: 0.92em; }"
+        theme = Gtk.CssProvider()
+        theme.load_from_data(
+            b"""
+            window.xalive-window {
+                background-color: #0b0b0d;
+                color: #e8e8ed;
+            }
+            window.xalive-window headerbar {
+                background-image: none;
+                background-color: #121214;
+                color: #f4f4f7;
+                border: none;
+                border-bottom: 1px solid #28282e;
+                box-shadow: none;
+                padding: 8px 14px;
+            }
+            window.xalive-window headerbar .title {
+                font-weight: bold;
+            }
+            window.xalive-window .xalive-root {
+                background-color: #0b0b0d;
+            }
+            window.xalive-window stack {
+                background-color: transparent;
+                border: none;
+            }
+            window.xalive-window .main-navigation {
+                background-color: #101012;
+                border-right: 1px solid #28282e;
+            }
+            window.xalive-window button.navigation-item {
+                background-image: none;
+                background-color: transparent;
+                color: #a6a6af;
+                border: 1px solid transparent;
+                border-radius: 8px;
+                margin: 3px 4px;
+                padding: 5px 8px;
+                min-height: 32px;
+            }
+            window.xalive-window button.navigation-item:hover {
+                background-color: #1b1a20;
+            }
+            window.xalive-window button.navigation-item.nav-active {
+                background-color: #25232d;
+                color: #e5ddff;
+            }
+            window.xalive-window button.navigation-item.nav-active label,
+            window.xalive-window button.navigation-item.nav-active image {
+                color: #e5ddff;
+            }
+            window.xalive-window menu.workshop-menu {
+                background-color: #17171b;
+                color: #e8e8ed;
+            }
+            window.xalive-window menu.workshop-menu menuitem {
+                padding: 6px 14px;
+            }
+            window.xalive-window menu.workshop-menu menuitem:hover {
+                background-color: #25232d;
+                color: #e5ddff;
+            }
+            window.xalive-window button {
+                background-image: none;
+                background-color: #222226;
+                color: #e8e8ed;
+                border: 1px solid #36363d;
+                border-radius: 8px;
+                padding: 4px 8px;
+                min-height: 24px;
+            }
+            window.xalive-window button:hover {
+                background-color: #2d2d33;
+                border-color: #55555f;
+            }
+            window.xalive-window button:disabled {
+                color: #707078;
+                background-color: #18181b;
+            }
+            window.xalive-window button.suggested-action {
+                background-color: #705cf0;
+                color: #ffffff;
+                border-color: #806eff;
+                font-weight: bold;
+            }
+            window.xalive-window button.suggested-action:hover {
+                background-color: #806eff;
+            }
+            window.xalive-window entry,
+            window.xalive-window spinbutton,
+            window.xalive-window combobox button {
+                background-image: none;
+                background-color: #151518;
+                color: #e8e8ed;
+                border: 1px solid #36363d;
+                border-radius: 7px;
+                padding: 6px 9px;
+            }
+            window.xalive-window entry:focus,
+            window.xalive-window combobox button:focus {
+                border-color: #806eff;
+            }
+            window.xalive-window .selected-wallpaper {
+                background-color: #17171b;
+                border: 1px solid #34343b;
+                border-radius: 10px;
+                padding: 6px;
+            }
+            window.xalive-window .selected-wallpaper button {
+                padding: 2px;
+                min-width: 20px;
+                min-height: 22px;
+            }
+            window.xalive-window .hero-title {
+                color: #f4f4f7;
+                font-size: 1.08em;
+                font-weight: bold;
+            }
+            window.xalive-window .section-card {
+                background-color: #151518;
+                border: 1px solid #28282e;
+                border-radius: 12px;
+                padding: 10px 12px;
+            }
+            window.xalive-window .workshop-toolbar {
+                background-color: #101012;
+                border: 1px solid #28282e;
+                border-radius: 12px;
+                padding: 6px;
+            }
+            window.xalive-window .workshop-webview-frame {
+                background-color: #101012;
+                border: 1px solid #28282e;
+                border-radius: 12px;
+            }
+            window.xalive-window .steam-account-dialog,
+            dialog.steam-account-dialog {
+                background-color: #151518;
+                border: 1px solid #28282e;
+                border-radius: 12px;
+                padding: 12px 14px;
+            }
+            window.xalive-window .section-title {
+                color: #e5e5eb;
+                font-size: 1.02em;
+            }
+            window.xalive-window .wallpaper-card {
+                background-color: #17171b;
+                border: 1px solid #28282e;
+                border-radius: 10px;
+                padding: 8px;
+            }
+            window.xalive-window scrolledwindow,
+            window.xalive-window viewport,
+            window.xalive-window flowbox {
+                background-color: transparent;
+            }
+            window.xalive-window flowbox flowboxchild {
+                background-color: transparent;
+                border: 1px solid transparent;
+                border-radius: 12px;
+                padding: 4px;
+            }
+            window.xalive-window flowbox flowboxchild:selected {
+                background-color: #252131;
+                border-color: #806eff;
+            }
+            window.xalive-window .status-bar {
+                background-color: #151518;
+                color: #aaaab2;
+                border: 1px solid #28282e;
+                border-radius: 8px;
+                padding: 7px 10px;
+            }
+            window.xalive-window .dim-label {
+                color: #9999a2;
+            }
+            window.xalive-window separator {
+                background-color: #28282e;
+            }
+            window.xalive-window scrollbar slider {
+                background-color: #45454e;
+                border-radius: 8px;
+            }
+            window.xalive-window .thumb-title {
+                font-size: 0.94em;
+            }
+            """
         )
         Gtk.StyleContext.add_provider_for_screen(
-            self.window.get_screen(), compact, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            self.window.get_screen(), theme, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        root.set_border_width(8)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_border_width(0)
+        root.set_hexpand(True)
+        root.set_halign(Gtk.Align.FILL)
+        root.get_style_context().add_class("xalive-root")
         self.window.add(root)
 
-        file_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        file_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        file_box.get_style_context().add_class("selected-wallpaper")
+        file_box.set_size_request(140, -1)
+        self.selected_preview = self.create_preview_area(
+            96, 96
+        )
+        self.selected_preview.set_hexpand(False)
+        self.selected_preview.set_halign(Gtk.Align.CENTER)
+        file_box.pack_start(self.selected_preview, False, False, 0)
         self.file_label = Gtk.Label()
-        self.file_label.set_xalign(0)
+        self.file_label.set_xalign(0.5)
         self.file_label.set_ellipsize(Pango.EllipsizeMode.END)
-        self.file_label.set_hexpand(True)
+        self.file_label.set_max_width_chars(14)
         self.file_label.set_tooltip_text(tr("Selecciona un archivo de video"))
-        file_box.pack_start(self.file_label, True, True, 0)
-        choose_button = Gtk.Button(label=tr("Elegir video…"))
+        self.file_label.get_style_context().add_class("hero-title")
+        file_box.pack_start(self.file_label, False, False, 0)
+        controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        choose_button = Gtk.Button.new_from_icon_name(
+            "document-open-symbolic", Gtk.IconSize.BUTTON
+        )
+        choose_button.set_tooltip_text(tr("Elegir video…"))
         choose_button.connect("clicked", self.choose_video)
-        file_box.pack_start(choose_button, False, False, 0)
-        root.pack_start(file_box, False, False, 0)
+        controls.pack_start(choose_button, True, True, 0)
+        self.previous_button = Gtk.Button.new_from_icon_name(
+            "go-previous-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.previous_button.set_tooltip_text(tr("Fondo anterior"))
+        self.previous_button.connect("clicked", self.navigate_wallpapers, -1)
+        controls.pack_start(self.previous_button, True, True, 0)
+        self.next_button = Gtk.Button.new_from_icon_name(
+            "go-next-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.next_button.set_tooltip_text(tr("Siguiente fondo"))
+        self.next_button.connect("clicked", self.navigate_wallpapers, 1)
+        controls.pack_start(self.next_button, True, True, 0)
+        self.stop_button = Gtk.Button.new_from_icon_name(
+            "media-playback-stop-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.stop_button.set_tooltip_text(tr("Detener fondo"))
+        self.stop_button.connect("clicked", self.stop_wallpaper)
+        controls.pack_start(self.stop_button, True, True, 0)
+        self.apply_button = Gtk.Button.new_from_icon_name(
+            "media-playback-start-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.apply_button.set_tooltip_text(tr("Aplicar fondo"))
+        self.apply_button.get_style_context().add_class("suggested-action")
+        self.apply_button.connect("clicked", self.apply_wallpaper)
+        controls.pack_start(self.apply_button, True, True, 0)
+        file_box.pack_start(controls, False, False, 0)
 
-        self.notebook = Gtk.Notebook()
-        root.pack_start(self.notebook, True, True, 0)
-        settings_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        settings_box.set_border_width(8)
+        self.main_stack = Gtk.Stack()
+        self.main_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.main_stack.set_transition_duration(140)
+        self.main_stack.set_hexpand(True)
+        self.main_stack.set_vexpand(True)
+        left_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        left_panel.set_size_request(140, -1)
+        left_panel.set_halign(Gtk.Align.FILL)
+        left_panel.set_hexpand(False)
+        left_panel.pack_start(file_box, False, False, 0)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        sidebar.set_size_request(132, -1)
+        sidebar.set_halign(Gtk.Align.FILL)
+        sidebar.get_style_context().add_class("main-navigation")
+        self.main_nav_buttons = {}
+        self.add_main_navigation_button(
+            sidebar, "library", tr("Biblioteca"), "folder-symbolic"
+        )
+        self.add_workshop_navigation_menu(sidebar)
+        self.add_main_navigation_button(
+            sidebar, "settings", tr("Ajustes"), "preferences-system-symbolic"
+        )
+        self.add_main_navigation_button(
+            sidebar, "download", tr("Descargar"), "folder-download-symbolic"
+        )
+        left_panel.pack_start(sidebar, True, True, 0)
+        workspace = Gtk.Grid(column_spacing=4)
+        workspace.set_hexpand(True)
+        workspace.set_halign(Gtk.Align.FILL)
+        workspace.attach(left_panel, 0, 0, 1, 1)
+        workspace.attach(self.main_stack, 1, 0, 1, 1)
+        root.pack_start(workspace, True, True, 0)
+        settings_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        settings_box.set_border_width(10)
         settings_scroll = Gtk.ScrolledWindow()
         settings_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         settings_scroll.add(settings_box)
         self.build_library_tab()
         self.settings_page = settings_scroll
-        self.notebook.append_page(settings_scroll, Gtk.Label(label=tr("Ajustes")))
+        self.main_stack.add_titled(settings_scroll, "settings", tr("Ajustes"))
+        self.main_stack.child_set_property(
+            settings_scroll, "icon-name", "preferences-system-symbolic"
+        )
         self.build_browser_tab()
 
         def section(title, hint=None):
             header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             title_label = Gtk.Label(xalign=0)
             title_label.set_markup(f"<b>{self.GLib.markup_escape_text(title)}</b>")
+            title_label.get_style_context().add_class("section-title")
             header.pack_start(title_label, False, False, 0)
             if hint:
                 hint_label = Gtk.Label(label=hint, xalign=0)
@@ -1880,6 +2231,7 @@ class WallpaperApp:
             grid = Gtk.Grid(column_spacing=14, row_spacing=7)
             grid.set_margin_start(6)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            box.get_style_context().add_class("section-card")
             box.pack_start(header, False, False, 0)
             box.pack_start(grid, False, False, 0)
             settings_box.pack_start(box, False, False, 0)
@@ -2029,20 +2381,31 @@ class WallpaperApp:
             tr("El idioma cambia al reiniciar Xalive Wallpaper."),
         )
 
+        cache = section(
+            tr("Caché"),
+            tr("Guarda miniaturas y portadas; no almacena los videos completos."),
+        )
+        self.preview_cache_switch = switch(
+            preferences.data["preview_cache"], self.on_preview_cache_changed
+        )
+        row(cache, 0, tr("Guardar miniaturas en caché"), self.preview_cache_switch)
+        cache_controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.preview_cache_status = Gtk.Label(xalign=0)
+        cache_controls.pack_start(self.preview_cache_status, True, True, 0)
+        clear_cache_button = Gtk.Button(label=tr("Borrar caché"))
+        clear_cache_button.connect("clicked", self.on_clear_preview_cache_clicked)
+        cache_controls.pack_start(clear_cache_button, False, False, 0)
+        row(cache, 1, tr("Espacio utilizado"), cache_controls)
+        self.refresh_preview_cache_status()
+
         steam = section(
             "Steam",
             tr(
-                "Para descargar wallpapers del Workshop desde Xalive. La primera vez "
-                "pide la contraseña y aprobar en el móvil; después se reutiliza la sesión."
+                "Inicia sesión con QR en Workshop. Xalive muestra una galería nativa "
+                "y Steam gestiona las suscripciones y descargas."
             ),
         )
         workshop.extra_roots[:] = [Path(folder) for folder in preferences.data["steam_folders"]]
-        self.steam_user_entry = Gtk.Entry()
-        self.steam_user_entry.set_width_chars(22)
-        self.steam_user_entry.set_placeholder_text(tr("Usuario de Steam"))
-        self.steam_user_entry.set_text(preferences.data["steam_user"])
-        self.steam_user_entry.connect("changed", self.on_steam_user_changed)
-        row(steam, 0, tr("Usuario"), self.steam_user_entry)
         folders_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.steam_folders_list = Gtk.ListBox()
         self.steam_folders_list.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -2053,23 +2416,12 @@ class WallpaperApp:
         folders_box.pack_start(add_folder, False, False, 0)
         row(
             steam,
-            2,
+            0,
             tr("Carpetas de Steam"),
             folders_box,
             tr("Se detectan solas; añade aquí la de un disco que no aparezca."),
         )
         self.reload_steam_folders()
-        forget_button = Gtk.Button(label=tr("Olvidar contraseña"))
-        forget_button.set_sensitive(workshop.load_password() is not None)
-        forget_button.connect("clicked", self.on_forget_steam_password)
-        self.forget_password_button = forget_button
-        row(
-            steam,
-            1,
-            tr("Contraseña guardada"),
-            forget_button,
-            tr("Se guarda en un archivo local solo legible por ti."),
-        )
 
         self.monitors_grid = section(tr(" Monitores ").strip())
         self.controller.on_layout_changed = self.reload_monitors
@@ -2113,19 +2465,10 @@ class WallpaperApp:
         self.status.set_line_wrap(False)
         self.status.set_ellipsize(Pango.EllipsizeMode.END)
         self.status.set_hexpand(True)
+        self.status.get_style_context().add_class("status-bar")
         bottom = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         bottom.pack_start(self.status, True, True, 0)
         root.pack_end(bottom, False, False, 0)
-
-        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.stop_button = Gtk.Button(label=tr("Detener fondo"))
-        self.stop_button.connect("clicked", self.stop_wallpaper)
-        actions.pack_start(self.stop_button, False, False, 0)
-        self.apply_button = Gtk.Button(label=tr("Aplicar fondo"))
-        self.apply_button.get_style_context().add_class("suggested-action")
-        self.apply_button.connect("clicked", self.apply_wallpaper)
-        actions.pack_start(self.apply_button, False, False, 0)
-        bottom.pack_end(actions, False, False, 0)
 
         self.update_selected_video()
         self.update_running_state()
@@ -2149,12 +2492,13 @@ class WallpaperApp:
 
         self.browser_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.browser_box.set_border_width(4)
-        self.stack = Gtk.Stack()
+        self.browser_box.get_style_context().add_class("browser-page")
+        self.browser_stack = Gtk.Stack()
         switcher = Gtk.StackSwitcher()
-        switcher.set_stack(self.stack)
+        switcher.set_stack(self.browser_stack)
         switcher.set_halign(Gtk.Align.CENTER)
         self.browser_box.pack_start(switcher, False, False, 0)
-        self.browser_box.pack_start(self.stack, True, True, 0)
+        self.browser_box.pack_start(self.browser_stack, True, True, 0)
 
         self.build_gallery_page()
         self.build_web_page()
@@ -2168,13 +2512,18 @@ class WallpaperApp:
         self.downloads_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.browser_box.pack_start(self.downloads_box, False, False, 0)
 
-        self.stack.connect("notify::visible-child", self.on_stack_page)
-        self.notebook.insert_page(self.browser_box, Gtk.Label(label=tr("Descargar")), 1)
-        self.notebook.connect("switch-page", self.on_notebook_page)
+        self.browser_stack.connect("notify::visible-child", self.on_stack_page)
+        self.main_stack.add_titled(self.browser_box, "download", tr("Descargar"))
+        self.main_stack.child_set_property(
+            self.browser_box, "icon-name", "folder-download-symbolic"
+        )
+        self.main_stack.connect("notify::visible-child", self.on_main_page)
+        self.on_main_page(self.main_stack, None)
 
     def build_gallery_page(self):
         Gtk = self.Gtk
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.get_style_context().add_class("gallery-page")
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.source_combo = Gtk.ComboBoxText()
         for source in sources.SOURCES:
@@ -2187,6 +2536,7 @@ class WallpaperApp:
         self.search_entry.connect("activate", lambda *_: self.reload_gallery())
         bar.pack_start(self.search_entry, True, True, 0)
         search_button = Gtk.Button(label=tr("Buscar"))
+        search_button.get_style_context().add_class("suggested-action")
         search_button.connect("clicked", lambda *_: self.reload_gallery())
         bar.pack_start(search_button, False, False, 0)
         page.pack_start(bar, False, False, 0)
@@ -2213,7 +2563,7 @@ class WallpaperApp:
         self.gallery_status.set_xalign(0)
         self.gallery_status.set_line_wrap(True)
         page.pack_start(self.gallery_status, False, False, 0)
-        self.stack.add_titled(page, "gallery", tr("Explorar"))
+        self.browser_stack.add_titled(page, "gallery", tr("Explorar"))
 
     def build_web_page(self):
         Gtk = self.Gtk
@@ -2242,17 +2592,31 @@ class WallpaperApp:
         self.web_holder = Gtk.Box()
         self.web_holder.set_size_request(-1, 190)
         page.pack_start(self.web_holder, True, True, 0)
-        self.stack.add_titled(page, "browser", tr("Navegador"))
+        self.browser_stack.add_titled(page, "browser", tr("Navegador"))
 
-    def on_notebook_page(self, _notebook, page, number):
+    def on_main_page(self, stack, _param):
+        page = stack.get_visible_child()
+        active_page = stack.get_visible_child_name()
+        for page_name, button in self.main_nav_buttons.items():
+            style = button.get_style_context()
+            if page_name == active_page:
+                style.add_class("nav-active")
+            else:
+                style.remove_class("nav-active")
         if self.pick_desktop is not None and page is not getattr(self, "library_page", None) \
                 and page is not getattr(self, "workshop_page", None):
             self.pick_desktop = None
+        if page is getattr(self, "library_page", None):
+            self.active_flow = self.library_flow
+        elif page is getattr(self, "workshop_page", None):
+            self.active_flow = self.workshop_flow
+            self.preserve_workshop_window_state()
         if page is self.settings_page:
             self.refresh_desktop_summary()
         if page is self.browser_box and not self.gallery_loaded:
             self.gallery_loaded = True
             self.reload_gallery()
+        self.update_navigation_buttons()
 
     def on_stack_page(self, stack, _param):
         if stack.get_visible_child_name() == "browser" and self.webview is None:
@@ -2263,18 +2627,10 @@ class WallpaperApp:
     def ensure_web(self):
         if self.web_context is not None:
             return True
-        if self.web_error:
+        if not self.load_webkit_modules():
             return False
-        try:
-            import gi
 
-            gi.require_version("WebKit2", "4.1")
-            from gi.repository import WebKit2
-        except (ImportError, ValueError):
-            self.web_error = tr("Falta WebKitGTK: sudo apt install gir1.2-webkit2-4.1")
-            self.browser_hint.set_text(self.web_error)
-            return False
-        self.web_modules = WebKit2
+        WebKit2 = self.web_modules
         data_dir = Path(
             os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
         ) / "xalive" / "web"
@@ -2295,6 +2651,30 @@ class WallpaperApp:
             store,
         )
         return True
+
+    def load_webkit_modules(self):
+        if self.web_modules is not None:
+            return True
+        if self.web_error:
+            return False
+        try:
+            import gi
+
+            for version in ("4.1", "4.0"):
+                try:
+                    gi.require_version("WebKit2", version)
+                    from gi.repository import WebKit2
+                except (ImportError, ValueError):
+                    continue
+                self.web_modules = WebKit2
+                return True
+        except ImportError:
+            pass
+        self.web_error = tr(
+            "Falta WebKitGTK: instala gir1.2-webkit2-4.1 o gir1.2-webkit2-4.0"
+        )
+        self.browser_hint.set_text(self.web_error)
+        return False
 
     def on_filter_saved(self, store, result, _data=None):
         try:
@@ -2400,8 +2780,9 @@ class WallpaperApp:
     def create_card(self, item, generation):
         Gtk = self.Gtk
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        image = Gtk.Image.new_from_icon_name("video-x-generic", Gtk.IconSize.DIALOG)
-        image.set_size_request(GALLERY_THUMB_WIDTH, GALLERY_THUMB_HEIGHT)
+        card.get_style_context().add_class("wallpaper-card")
+        card.set_border_width(3)
+        image = self.create_preview_area(GALLERY_THUMB_WIDTH, GALLERY_THUMB_HEIGHT)
         card.pack_start(image, False, False, 0)
         title = Gtk.Label(label=item.title)
         title.set_max_width_chars(22)
@@ -2423,25 +2804,317 @@ class WallpaperApp:
             if generation != self.gallery_generation:
                 return
             try:
-                data, _ = sources.fetch(item.thumb)
-            except Exception:
+                data = cached_preview_data(
+                    item.thumb,
+                    lambda: sources.fetch_preview(item.thumb),
+                    self.preferences.data["preview_cache"],
+                )
+            except (OSError, ValueError, RuntimeError) as error:
+                self.GLib.idle_add(
+                    self.set_gallery_preview_error, str(error), generation
+                )
                 return
             self.GLib.idle_add(self.set_card_image, image, data, generation)
 
         self.thumb_pool.submit(fetch_thumb)
         return card
 
+    def set_gallery_preview_error(self, message, generation):
+        if generation == self.gallery_generation:
+            self.gallery_status.set_text(
+                tr("No se pudo cargar una vista previa: {error}", error=message)
+            )
+        return False
+
     def set_card_image(self, image, data, generation):
         if generation != self.gallery_generation:
             return False
         try:
-            stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
-            pixbuf = self.GdkPixbuf.Pixbuf.new_from_stream_at_scale(
-                stream, GALLERY_THUMB_WIDTH, GALLERY_THUMB_HEIGHT, True, None
+            self.set_bounded_preview_image(
+                image, data, GALLERY_THUMB_WIDTH, GALLERY_THUMB_HEIGHT
             )
-            image.set_from_pixbuf(pixbuf)
-        except self.GLib.Error:
-            pass
+        except self.GLib.Error as error:
+            self.set_gallery_preview_error(str(error), generation)
+            return False
+        self.schedule_preview_cache_status()
+        return False
+
+    def clear_steam_workshop_selection(self):
+        self.selected_steam_item = None
+        self.steam_detail_preview_item_id = None
+        self.stop_preview_area(self.steam_detail_preview)
+        self.steam_detail_preview.preview_pixbuf = None
+        self.steam_detail_preview.preview_animation = None
+        self.steam_detail_preview.preview_iter = None
+        self.steam_detail_preview.queue_draw()
+        self.steam_detail_title.set_text("")
+        self.steam_detail_type.set_text("")
+        self.steam_detail_description.set_text("")
+        self.steam_detail_stats.set_text("")
+        self.steam_detail_tags.set_text("")
+        self.steam_detail_subscribe_button.set_label(tr("Suscribirse"))
+        self.steam_detail_subscribe_button.set_sensitive(False)
+
+    def on_steam_workshop_selection_changed(self, flow):
+        selected = flow.get_selected_children()
+        if not selected:
+            self.clear_steam_workshop_selection()
+            return
+        card = selected[0].get_child()
+        item = card.workshop_item
+        self.selected_steam_item = item
+        self.steam_detail_title.set_text(item["title"])
+        self.steam_detail_type.set_text(tr("Video"))
+        description = item.get("description")
+        self.steam_detail_description.set_text(
+            description.strip()
+            if isinstance(description, str) and description.strip()
+            else tr("Sin descripción disponible.")
+        )
+
+        stats = []
+        subscribers = item.get("subscriptions")
+        if (
+            isinstance(subscribers, int)
+            and not isinstance(subscribers, bool)
+            and subscribers >= 0
+        ):
+            stats.append(tr("Suscriptores: {count}", count=subscribers))
+        file_size = item.get("file_size")
+        if (
+            isinstance(file_size, int)
+            and not isinstance(file_size, bool)
+            and file_size > 0
+        ):
+            stats.append(
+                tr("Tamaño: {size}", size=self.format_cache_size(file_size))
+            )
+        views = item.get("views")
+        if isinstance(views, int) and not isinstance(views, bool) and views > 0:
+            stats.append(tr("Vistas: {count}", count=views))
+        favorited = item.get("favorited")
+        if (
+            isinstance(favorited, int)
+            and not isinstance(favorited, bool)
+            and favorited > 0
+        ):
+            stats.append(tr("Favoritos: {count}", count=favorited))
+        self.steam_detail_stats.set_text("\n".join(stats))
+        tags = item.get("tags", [])
+        self.steam_detail_tags.set_text(
+            tr("Etiquetas: {tags}", tags=", ".join(tags))
+            if tags
+            else ""
+        )
+        self.stop_preview_area(self.steam_detail_preview)
+        self.steam_detail_preview.preview_pixbuf = None
+        self.steam_detail_preview.preview_animation = None
+        self.steam_detail_preview.preview_iter = None
+        self.steam_detail_preview_item_id = None
+        animation = getattr(card.preview_area, "preview_animation", None)
+        preview_data = getattr(card.preview_area, "preview_data", None)
+        if animation is not None:
+            self.steam_detail_preview_item_id = item["id"]
+            self.set_preview_animation(self.steam_detail_preview, animation)
+        elif preview_data is not None:
+            self.load_steam_detail_preview(
+                item["id"], preview_data, self.steam_result_generation
+            )
+        else:
+            self.steam_detail_preview.queue_draw()
+        installed = self.refresh_wallpaper_engine_state()
+        has_session_id = bool(self.steam_cookies.get("sessionid"))
+        self.steam_detail_subscribe_button.set_label(tr("Suscribirse"))
+        self.steam_detail_subscribe_button.set_sensitive(
+            installed and has_session_id
+        )
+        self.steam_detail_subscribe_button.set_tooltip_text(
+            tr("Instala Wallpaper Engine para suscribirte desde Xalive.")
+            if not installed
+            else tr("Steam aún no proporcionó un identificador de sesión; actualiza Workshop.")
+            if not has_session_id
+            else ""
+        )
+
+    def on_steam_detail_subscribe_clicked(self, button):
+        if self.selected_steam_item is not None:
+            self.on_steam_subscribe_clicked(button, self.selected_steam_item)
+
+    def create_preview_area(self, width, height):
+        area = self.Gtk.DrawingArea()
+        area.set_size_request(width, height)
+        area.set_hexpand(True)
+        area.preview_pixbuf = None
+        area.preview_animation = None
+        area.preview_iter = None
+        area.preview_animation_source = None
+        area.preview_scaled_source = None
+        area.preview_scaled_pixbuf = None
+        area.preview_scaled_size = None
+        area.connect("draw", self.draw_preview_area)
+        area.connect("map", self.on_preview_area_map)
+        area.connect("unmap", self.on_preview_area_unmap)
+        area.connect("destroy", self.stop_preview_area)
+        return area
+
+    def draw_preview_area(self, area, context):
+        allocation = area.get_allocation()
+        context.set_source_rgb(0.06, 0.06, 0.07)
+        context.paint()
+        pixbuf = (
+            area.preview_iter.get_pixbuf()
+            if area.preview_iter is not None
+            else area.preview_pixbuf
+        )
+        if pixbuf is None or allocation.width <= 0 or allocation.height <= 0:
+            return False
+        scale = min(
+            allocation.width / pixbuf.get_width(),
+            allocation.height / pixbuf.get_height(),
+        )
+        scaled_size = (
+            max(1, round(pixbuf.get_width() * scale)),
+            max(1, round(pixbuf.get_height() * scale)),
+        )
+        if (
+            area.preview_scaled_source is not pixbuf
+            or area.preview_scaled_size != scaled_size
+        ):
+            area.preview_scaled_source = pixbuf
+            area.preview_scaled_size = scaled_size
+            area.preview_scaled_pixbuf = pixbuf.scale_simple(
+                *scaled_size, self.GdkPixbuf.InterpType.BILINEAR
+            )
+        scaled = area.preview_scaled_pixbuf
+        x = (allocation.width - scaled.get_width()) / 2
+        y = (allocation.height - scaled.get_height()) / 2
+        self.Gdk.cairo_set_source_pixbuf(context, scaled, x, y)
+        context.paint()
+        return False
+
+    def schedule_preview_animation(self, area):
+        if (
+            area.preview_iter is None
+            or area.preview_animation_source is not None
+            or not area.get_mapped()
+        ):
+            return
+        delay = area.preview_iter.get_delay_time()
+        if delay < 0:
+            return
+        area.preview_animation_source = self.GLib.timeout_add(
+            max(30, delay if delay > 0 else 100),
+            self.advance_preview_animation,
+            area,
+        )
+
+    def advance_preview_animation(self, area):
+        area.preview_animation_source = None
+        if area.preview_iter is None:
+            return False
+        now = self.GLib.get_real_time()
+        current_time = self.GLib.TimeVal()
+        current_time.tv_sec = now // 1_000_000
+        current_time.tv_usec = now % 1_000_000
+        area.preview_iter.advance(current_time)
+        area.queue_draw()
+        self.schedule_preview_animation(area)
+        return False
+
+    def on_preview_area_map(self, area):
+        self.schedule_preview_animation(area)
+
+    def on_preview_area_unmap(self, area):
+        self.stop_preview_area(area)
+
+    def stop_preview_area(self, area):
+        source = area.preview_animation_source
+        if source is not None:
+            self.GLib.source_remove(source)
+            area.preview_animation_source = None
+
+    def set_bounded_preview_image(self, image, data, width, height, animate=True):
+        animation = self.decode_preview_animation(data)
+        self.set_preview_animation(image, animation, animate)
+
+    def decode_preview_pixbuf(self, data, width, height):
+        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        return self.GdkPixbuf.Pixbuf.new_from_stream_at_scale(
+            stream, width, height, True, None
+        )
+
+    def decode_preview_animation(self, data):
+        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        return self.GdkPixbuf.PixbufAnimation.new_from_stream(stream, None)
+
+    def set_preview_animation(self, image, animation, animate=True):
+        self.stop_preview_area(image)
+        if not animate:
+            image.preview_pixbuf = animation.get_static_image()
+            image.preview_animation = None
+            image.preview_iter = None
+            image.queue_draw()
+            return
+        image.preview_pixbuf = None
+        image.preview_animation = animation
+        image.preview_iter = None
+        if animation.is_static_image():
+            image.preview_pixbuf = animation.get_static_image()
+        else:
+            image.preview_iter = animation.get_iter(None)
+            self.schedule_preview_animation(image)
+        image.queue_draw()
+
+    def set_preview_pixbuf(self, image, pixbuf):
+        self.stop_preview_area(image)
+        image.preview_pixbuf = pixbuf
+        image.preview_animation = None
+        image.preview_iter = None
+        image.queue_draw()
+
+    def load_steam_detail_preview(self, item_id, data, generation):
+        if self.steam_detail_preview_item_id == item_id:
+            return
+        self.steam_detail_preview_item_id = item_id
+
+        def decode():
+            try:
+                animation = self.decode_preview_animation(data)
+            except self.GLib.Error as error:
+                self.GLib.idle_add(
+                    self.on_steam_detail_preview_failed,
+                    item_id,
+                    generation,
+                    str(error),
+                )
+                return
+            self.GLib.idle_add(
+                self.on_steam_detail_preview_loaded,
+                item_id,
+                generation,
+                animation,
+            )
+
+        threading.Thread(target=decode, daemon=True).start()
+
+    def on_steam_detail_preview_loaded(self, item_id, generation, animation):
+        if (
+            generation != self.steam_result_generation
+            or self.selected_steam_item is None
+            or self.selected_steam_item["id"] != item_id
+        ):
+            return False
+        self.set_preview_animation(self.steam_detail_preview, animation)
+        return False
+
+    def on_steam_detail_preview_failed(self, item_id, generation, message):
+        if (
+            generation == self.steam_result_generation
+            and self.selected_steam_item is not None
+            and self.selected_steam_item["id"] == item_id
+        ):
+            self.steam_detail_preview_item_id = None
+            self.set_steam_preview_error(message, generation)
         return False
 
     # --- downloads -----------------------------------------------------------
@@ -2658,6 +3331,7 @@ class WallpaperApp:
         Gtk = self.Gtk
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.set_border_width(6)
+        box.get_style_context().add_class("library-page")
         folder_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.folder_label = Gtk.Label()
         self.folder_label.set_xalign(0)
@@ -2673,6 +3347,13 @@ class WallpaperApp:
         folder_row.pack_start(self.favorites_toggle, False, False, 0)
         box.pack_start(folder_row, False, False, 0)
 
+        self.library_search = Gtk.SearchEntry()
+        self.library_search.set_placeholder_text(tr("Buscar en la biblioteca…"))
+        self.library_search.connect(
+            "search-changed", lambda *_: self.library_flow.invalidate_filter()
+        )
+        box.pack_start(self.library_search, False, False, 0)
+
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scroll.set_min_content_height(190)
@@ -2686,23 +3367,111 @@ class WallpaperApp:
         self.library_flow.set_column_spacing(4)
         self.library_flow.connect("child-activated", self.on_library_selected)
         self.library_flow.connect("selected-children-changed", self.on_library_selected)
+        self.active_flow = self.library_flow
+        self.library_flow.set_filter_func(self.filter_library_child)
         scroll.add(self.library_flow)
         box.pack_start(scroll, True, True, 0)
         self.library_page = box
-        self.notebook.insert_page(box, Gtk.Label(label=tr("Biblioteca")), 0)
-        self.generations = {"library": 0, "workshop": 0}
+        self.main_stack.add_titled(box, "library", tr("Biblioteca"))
+        self.main_stack.child_set_property(box, "icon-name", "folder-symbolic")
+        self.generations = {"library": 0, "workshop": 0, "selection": 0}
         self.reload_library()
         self.build_workshop_tab()
+
+    def add_main_navigation_button(self, sidebar, page_name, label, icon_name):
+        Gtk = self.Gtk
+        button = Gtk.Button()
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        button.set_halign(Gtk.Align.FILL)
+        button.set_focus_on_click(False)
+        button.get_style_context().add_class("navigation-item")
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        content.pack_start(
+            Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.BUTTON),
+            False,
+            False,
+            0,
+        )
+        text = Gtk.Label(label=label, xalign=0)
+        text.set_hexpand(True)
+        content.pack_start(text, True, True, 0)
+        button.add(content)
+        button.connect("clicked", self.on_main_navigation_clicked, page_name)
+        sidebar.pack_start(button, False, False, 0)
+        self.main_nav_buttons[page_name] = button
+
+    def add_workshop_navigation_menu(self, sidebar):
+        Gtk = self.Gtk
+        button = Gtk.MenuButton()
+        button.set_relief(Gtk.ReliefStyle.NONE)
+        button.set_halign(Gtk.Align.FILL)
+        button.set_focus_on_click(False)
+        button.get_style_context().add_class("navigation-item")
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        content.pack_start(
+            Gtk.Image.new_from_icon_name(
+                "applications-games-symbolic", Gtk.IconSize.BUTTON
+            ),
+            False,
+            False,
+            0,
+        )
+        text = Gtk.Label(label=tr("Workshop"), xalign=0)
+        text.set_hexpand(True)
+        content.pack_start(text, True, True, 0)
+        button.add(content)
+
+        menu = Gtk.Menu()
+        menu.get_style_context().add_class("workshop-menu")
+        for child_name, label in (
+            ("installed", tr("Suscritos")),
+            ("browse", tr("Explorar")),
+        ):
+            choice = Gtk.MenuItem(label=label)
+            choice.connect(
+                "activate",
+                self.on_workshop_navigation_choice,
+                child_name,
+                menu,
+            )
+            menu.append(choice)
+        menu.show_all()
+        button.set_direction(Gtk.ArrowType.DOWN)
+        button.set_popup(menu)
+        sidebar.pack_start(button, False, False, 0)
+        self.main_nav_buttons["workshop"] = button
+
+    def on_main_navigation_clicked(self, _button, page_name):
+        self.main_stack.set_visible_child_name(page_name)
+
+    def on_workshop_navigation_choice(self, _menu_item, child_name, menu):
+        self.main_stack.set_visible_child_name("workshop")
+        self.workshop_stack.set_visible_child_name(child_name)
+        if (
+            child_name == "browse"
+            and not self.steam_authenticated
+            and not self.steam_session_checked
+            and not self.steam_session_check_pending
+        ):
+            self.check_saved_steam_session()
+        menu.popdown()
 
     def build_workshop_tab(self):
         Gtk = self.Gtk
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_border_width(6)
+        box.get_style_context().add_class("workshop-page")
+        engine_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.workshop_engine_notice = Gtk.Label(xalign=0)
+        self.workshop_engine_notice.set_line_wrap(True)
+        self.workshop_engine_notice.set_hexpand(True)
+        engine_row.pack_start(self.workshop_engine_notice, True, True, 0)
+        self.workshop_engine_button = Gtk.Button(label=tr("Instalar Wallpaper Engine"))
+        self.workshop_engine_button.connect("clicked", self.on_install_wallpaper_engine)
+        self.workshop_engine_button.set_no_show_all(True)
+        engine_row.pack_start(self.workshop_engine_button, False, False, 0)
+        box.pack_start(engine_row, False, False, 0)
         self.workshop_stack = Gtk.Stack()
-        switcher = Gtk.StackSwitcher()
-        switcher.set_stack(self.workshop_stack)
-        switcher.set_halign(Gtk.Align.CENTER)
-        box.pack_start(switcher, False, False, 0)
         box.pack_start(self.workshop_stack, True, True, 0)
 
         installed = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
@@ -2735,10 +3504,10 @@ class WallpaperApp:
         self.workshop_flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.workshop_flow.set_homogeneous(True)
         self.workshop_flow.set_valign(Gtk.Align.START)
-        self.workshop_flow.set_max_children_per_line(6)
-        self.workshop_flow.set_min_children_per_line(2)
-        self.workshop_flow.set_row_spacing(4)
-        self.workshop_flow.set_column_spacing(4)
+        self.workshop_flow.set_max_children_per_line(7)
+        self.workshop_flow.set_min_children_per_line(1)
+        self.workshop_flow.set_row_spacing(6)
+        self.workshop_flow.set_column_spacing(6)
         self.workshop_flow.connect("child-activated", self.on_library_selected)
         self.workshop_flow.connect("selected-children-changed", self.on_library_selected)
         scroll.add(self.workshop_flow)
@@ -2746,257 +3515,887 @@ class WallpaperApp:
         self.workshop_stack.add_titled(installed, "installed", tr("Suscritos"))
         self.build_workshop_search_page()
         self.workshop_page = box
-        self.notebook.insert_page(box, Gtk.Label(label=tr("Workshop")), 1)
+        self.main_stack.add_titled(box, "workshop", tr("Workshop"))
+        self.main_stack.child_set_property(box, "icon-name", "applications-games-symbolic")
         self.reload_workshop()
 
     def build_workshop_search_page(self):
         Gtk = self.Gtk
-        self.workshop_search_generation = 0
-        self.workshop_cursor = ""
-        self.workshop_seen = set()
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page.set_border_width(4)
+        page.get_style_context().add_class("workshop-search-page")
 
-        self.workshop_key_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        intro = Gtk.Label(
+        self.steam_browser_status = Gtk.Label(xalign=0)
+        self.steam_browser_status.set_line_wrap(True)
+        self.steam_browser_status.get_style_context().add_class("dim-label")
+        self.steam_browser_status.set_no_show_all(True)
+        self.steam_browser_status.hide()
+        page.pack_start(self.steam_browser_status, False, False, 0)
+
+        self.steam_browse_stack = Gtk.Stack()
+        self.steam_browse_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        gate = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        gate.set_halign(Gtk.Align.CENTER)
+        gate.set_valign(Gtk.Align.CENTER)
+        gate.set_vexpand(True)
+        gate.set_border_width(24)
+        gate.get_style_context().add_class("steam-account-dialog")
+        gate_title = Gtk.Label(label=tr("Explora Steam Workshop"), xalign=0.5)
+        gate_title.get_style_context().add_class("hero-title")
+        gate.pack_start(gate_title, False, False, 0)
+        gate_text = Gtk.Label(
             label=tr(
-                "Para buscar necesitas una clave gratuita de la API de Steam. "
-                "Se guarda solo en tu equipo."
+                "Inicia sesión con QR una vez. Xalive intentará restaurar la sesión "
+                "automáticamente; los wallpapers solo aparecen al iniciar sesión."
             ),
-            xalign=0,
+            xalign=0.5,
         )
-        intro.set_line_wrap(True)
-        self.workshop_key_box.pack_start(intro, False, False, 0)
-        key_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.workshop_key_entry = Gtk.Entry()
-        self.workshop_key_entry.set_placeholder_text(tr("Clave de la API de Steam"))
-        self.workshop_key_entry.set_visibility(False)
-        self.workshop_key_entry.connect("activate", self.on_save_steam_key)
-        key_row.pack_start(self.workshop_key_entry, True, True, 0)
-        save_button = Gtk.Button(label=tr("Guardar"))
-        save_button.connect("clicked", self.on_save_steam_key)
-        key_row.pack_start(save_button, False, False, 0)
-        self.workshop_key_box.pack_start(key_row, False, False, 0)
-        link = Gtk.LinkButton.new_with_label(workshop.API_KEY_URL, tr("Obtener una clave"))
-        link.set_halign(Gtk.Align.START)
-        self.workshop_key_box.pack_start(link, False, False, 0)
-        page.pack_start(self.workshop_key_box, False, False, 0)
+        gate_text.set_line_wrap(True)
+        gate_text.set_max_width_chars(55)
+        gate_text.get_style_context().add_class("dim-label")
+        gate.pack_start(gate_text, False, False, 0)
+        self.steam_login_button = Gtk.Button(label=tr("Iniciar sesión con QR"))
+        self.steam_login_button.set_image(
+            Gtk.Image.new_from_icon_name("avatar-default-symbolic", Gtk.IconSize.BUTTON)
+        )
+        self.steam_login_button.get_style_context().add_class("suggested-action")
+        self.steam_login_button.connect("clicked", self.on_steam_account_clicked)
+        gate.pack_start(self.steam_login_button, False, False, 0)
+        self.steam_browse_stack.add_named(gate, "signed-out")
 
-        self.workshop_search_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        gallery = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        filters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        filters.get_style_context().add_class("workshop-toolbar")
+        filters_title = Gtk.Label(label=tr("Filtros:"), xalign=0)
+        filters_title.get_style_context().add_class("section-title")
+        search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        search_row.pack_start(filters_title, False, False, 0)
         self.workshop_entry = Gtk.SearchEntry()
-        self.workshop_entry.set_placeholder_text(tr("Buscar en el Workshop (solo video)…"))
-        self.workshop_entry.connect("activate", lambda *_: self.reload_workshop_search())
-        bar.pack_start(self.workshop_entry, True, True, 0)
+        self.workshop_entry.set_placeholder_text(tr("Buscar en Wallpaper Engine Workshop…"))
+        self.workshop_entry.connect("activate", lambda *_: self.load_steam_workshop())
+        self.workshop_entry.set_hexpand(True)
+        search_row.pack_start(self.workshop_entry, True, True, 0)
         search_button = Gtk.Button(label=tr("Buscar"))
-        search_button.connect("clicked", lambda *_: self.reload_workshop_search())
-        bar.pack_start(search_button, False, False, 0)
-        adult_check = Gtk.CheckButton(label=tr("Contenido adulto"))
-        adult_check.set_active(self.preferences.data["workshop_adult"])
-        adult_check.connect("toggled", self.on_workshop_adult_toggled)
-        bar.pack_start(adult_check, False, False, 0)
-        forget_button = Gtk.Button(label=tr("Cambiar clave"))
-        forget_button.connect("clicked", self.on_forget_steam_key)
-        bar.pack_start(forget_button, False, False, 0)
-        self.workshop_search_box.pack_start(bar, False, False, 0)
+        search_button.get_style_context().add_class("suggested-action")
+        search_button.connect("clicked", lambda *_: self.load_steam_workshop())
+        search_row.pack_start(search_button, False, False, 0)
+        filters.pack_start(search_row, False, False, 0)
+
+        options_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sort_label = Gtk.Label(label=tr("Ordenar por:"), xalign=0)
+        options_row.pack_start(sort_label, False, False, 0)
+        self.workshop_sort_combo = Gtk.ComboBoxText()
+        self.workshop_sort_combo.append("trend", tr("Tendencias"))
+        self.workshop_sort_combo.append("recent", tr("Más recientes"))
+        self.workshop_sort_combo.append("popular", tr("Más suscritos"))
+        self.workshop_sort_combo.set_active_id("trend")
+        self.workshop_sort_combo.connect(
+            "changed", lambda *_: self.load_steam_workshop()
+        )
+        options_row.pack_start(self.workshop_sort_combo, False, False, 0)
+        type_label = Gtk.Label(label=tr("Tipo: vídeos"), xalign=0)
+        type_label.get_style_context().add_class("dim-label")
+        options_row.pack_start(type_label, False, False, 4)
+        options_row.pack_start(Gtk.Box(), True, True, 0)
+        self.steam_reload_button = Gtk.Button.new_from_icon_name(
+            "view-refresh-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.steam_reload_button.set_tooltip_text(tr("Actualizar Workshop"))
+        self.steam_reload_button.connect("clicked", lambda *_: self.load_steam_workshop())
+        self.steam_reload_button.set_sensitive(False)
+        options_row.pack_start(self.steam_reload_button, False, False, 0)
+        self.steam_account_button = Gtk.Button(label=tr("Cerrar sesión"))
+        self.steam_account_button.set_tooltip_text(tr("Cerrar sesión de Steam en Xalive"))
+        self.steam_account_button.connect("clicked", self.on_steam_logout_clicked)
+        self.steam_account_button.set_no_show_all(True)
+        self.steam_account_button.hide()
+        options_row.pack_start(self.steam_account_button, False, False, 0)
+        filters.pack_start(options_row, False, False, 0)
+        page.pack_start(filters, False, False, 0)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_min_content_height(200)
-        self.workshop_results = Gtk.FlowBox()
-        self.workshop_results.set_selection_mode(Gtk.SelectionMode.NONE)
-        self.workshop_results.set_homogeneous(True)
-        self.workshop_results.set_max_children_per_line(8)
-        self.workshop_results.set_min_children_per_line(2)
-        self.workshop_results.set_valign(Gtk.Align.START)
-        self.workshop_results.set_row_spacing(4)
-        self.workshop_results.set_column_spacing(4)
-        scroll.add(self.workshop_results)
-        self.workshop_search_box.pack_start(scroll, True, True, 0)
-        self.workshop_more = Gtk.Button(label=tr("Cargar más"))
-        self.workshop_more.connect("clicked", lambda *_: self.load_workshop_results())
-        scroll.connect("edge-reached", self.on_workshop_edge)
-        page.pack_start(self.workshop_search_box, True, True, 0)
+        self.steam_results_flow = Gtk.FlowBox()
+        self.steam_results_flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.steam_results_flow.set_homogeneous(True)
+        self.steam_results_flow.set_valign(Gtk.Align.START)
+        self.steam_results_flow.set_hexpand(True)
+        self.steam_results_flow.set_max_children_per_line(6)
+        self.steam_results_flow.set_min_children_per_line(1)
+        self.steam_results_flow.set_row_spacing(6)
+        self.steam_results_flow.set_column_spacing(6)
+        self.steam_results_flow.connect(
+            "selected-children-changed", self.on_steam_workshop_selection_changed
+        )
+        results_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        results_box.set_hexpand(True)
+        results_box.pack_start(self.steam_results_flow, False, False, 0)
+        self.steam_more_button = Gtk.Button(label=tr("Cargar más"))
+        self.steam_more_button.set_halign(Gtk.Align.CENTER)
+        self.steam_more_button.set_no_show_all(True)
+        self.steam_more_button.connect(
+            "clicked", lambda *_: self.load_steam_workshop(self.steam_result_page + 1)
+        )
+        results_box.pack_start(self.steam_more_button, False, False, 0)
+        scroll.add(results_box)
+        self.steam_details_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=8
+        )
+        self.steam_details_box.set_size_request(176, -1)
+        self.steam_details_box.set_border_width(6)
+        self.steam_details_box.get_style_context().add_class("wallpaper-card")
+        self.steam_detail_preview = self.create_preview_area(160, 120)
+        self.steam_detail_preview.set_hexpand(False)
+        self.steam_detail_preview.set_halign(Gtk.Align.CENTER)
+        self.steam_details_box.pack_start(
+            self.steam_detail_preview, False, False, 0
+        )
+        self.steam_detail_title = Gtk.Label(xalign=0)
+        self.steam_detail_title.set_line_wrap(True)
+        self.steam_detail_title.set_max_width_chars(24)
+        self.steam_detail_title.get_style_context().add_class("hero-title")
+        self.steam_details_box.pack_start(
+            self.steam_detail_title, False, False, 0
+        )
+        self.steam_detail_type = Gtk.Label(xalign=0)
+        self.steam_detail_type.get_style_context().add_class("dim-label")
+        self.steam_details_box.pack_start(
+            self.steam_detail_type, False, False, 0
+        )
+        self.steam_detail_description = Gtk.Label(xalign=0)
+        self.steam_detail_description.set_line_wrap(True)
+        self.steam_detail_description.set_max_width_chars(24)
+        self.steam_details_box.pack_start(
+            self.steam_detail_description, False, False, 0
+        )
+        self.steam_detail_stats = Gtk.Label(xalign=0)
+        self.steam_detail_stats.set_line_wrap(True)
+        self.steam_details_box.pack_start(
+            self.steam_detail_stats, False, False, 0
+        )
+        self.steam_detail_tags = Gtk.Label(xalign=0)
+        self.steam_detail_tags.set_line_wrap(True)
+        self.steam_detail_tags.get_style_context().add_class("dim-label")
+        self.steam_details_box.pack_start(
+            self.steam_detail_tags, False, False, 0
+        )
+        self.steam_detail_subscribe_button = Gtk.Button(
+            label=tr("Suscribirse")
+        )
+        self.steam_detail_subscribe_button.get_style_context().add_class(
+            "suggested-action"
+        )
+        self.steam_detail_subscribe_button.connect(
+            "clicked", self.on_steam_detail_subscribe_clicked
+        )
+        self.steam_details_box.pack_end(
+            self.steam_detail_subscribe_button, False, False, 0
+        )
+        gallery_split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        gallery_split.set_wide_handle(True)
+        gallery_split.pack1(scroll, True, False)
+        gallery_split.pack2(self.steam_details_box, False, False)
+        gallery.pack_start(gallery_split, True, True, 0)
 
-        self.workshop_status = Gtk.Label(xalign=0)
-        self.workshop_status.set_line_wrap(True)
-        page.pack_start(self.workshop_status, False, False, 0)
-        self.workshop_stack.add_titled(page, "search", tr("Buscar"))
-        self.workshop_stack.connect("notify::visible-child", self.on_workshop_page)
-        for box in (self.workshop_key_box, self.workshop_search_box):
-            box.set_no_show_all(True)
-        self.refresh_workshop_search_state()
+        self.steam_browse_stack.add_named(gallery, "gallery")
+        self.steam_browse_stack.set_visible_child_name("signed-out")
+        page.pack_start(self.steam_browse_stack, True, True, 0)
+        self.workshop_stack.add_titled(page, "browse", tr("Explorar"))
+        self.steam_authenticated = False
+        self.steam_cookies = {}
+        self.selected_steam_item = None
+        self.steam_detail_preview_item_id = None
+        self.steam_session_checked = False
+        self.steam_session_check_pending = False
+        self.steam_login_after_check = False
+        self.steam_session_path = None
+        self.steam_session_refresh = None
+        self.steam_reload_button.set_sensitive(False)
+        self.steam_account_button.hide()
+        self.steam_account_button.set_no_show_all(True)
+        self.steam_result_page = 1
+        self.steam_result_pages = 1
+        self.steam_result_generation = 0
+        self.steam_web_context = None
+        self.steam_guard = None
+        self.workshop_signature = None
+        self.workshop_poll_source = self.GLib.timeout_add_seconds(
+            5, self.poll_workshop_downloads
+        )
+        self.workshop_stack.connect(
+            "notify::visible-child", self.on_workshop_subtab_changed
+        )
 
-    def refresh_workshop_search_state(self):
-        has_key = bool(self.preferences.data["steam_api_key"])
-        for box, visible in (
-            (self.workshop_key_box, not has_key),
-            (self.workshop_search_box, has_key),
-        ):
-            box.set_no_show_all(False)
-            if visible:
-                box.show_all()
-            box.set_visible(visible)
-            box.set_no_show_all(True)
-        if not has_key:
-            self.workshop_status.set_text("")
+    def ensure_steam_web(self):
+        if self.steam_web_context is not None:
+            return True
+        if not self.load_webkit_modules():
+            self.set_steam_browser_status(self.web_error or "")
+            return False
 
-    def on_workshop_page(self, stack, _param):
+        data_home = Path(
+            os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
+        ) / "xalive" / "steam-web"
+        cache_home = THUMB_CACHE.parent / "steam-web"
+        try:
+            data_home.mkdir(parents=True, exist_ok=True)
+            cache_home.mkdir(parents=True, exist_ok=True)
+            data_home.chmod(0o700)
+            self.steam_session_path = data_home / "sessionid"
+            manager = self.web_modules.WebsiteDataManager(
+                base_data_directory=str(data_home),
+                base_cache_directory=str(cache_home),
+            )
+            self.steam_web_context = (
+                self.web_modules.WebContext.new_with_website_data_manager(manager)
+            )
+            configure_steam_cookie_storage(
+                self.steam_web_context.get_cookie_manager(),
+                self.web_modules,
+                data_home,
+            )
+        except (OSError, self.GLib.Error) as error:
+            self.set_steam_browser_status(
+                tr("No se pudo iniciar el acceso QR de Steam: {error}", error=error)
+            )
+            return False
+        return True
+
+    def set_steam_browser_status(self, message):
+        self.steam_browser_status.set_text(message)
+        self.steam_browser_status.set_visible(bool(message))
+
+    def on_workshop_subtab_changed(self, stack, _param):
+        self.preserve_workshop_window_state()
         if (
-            stack.get_visible_child_name() == "search"
-            and self.preferences.data["steam_api_key"]
-            and not self.workshop_seen
-            and not self.workshop_results.get_children()
+            stack.get_visible_child_name() == "browse"
+            and not self.steam_authenticated
+            and not self.steam_session_checked
+            and not self.steam_session_check_pending
         ):
-            self.reload_workshop_search()
+            self.check_saved_steam_session()
 
-    def on_save_steam_key(self, *_args):
-        key = self.workshop_key_entry.get_text().strip()
-        if not re.fullmatch(r"[0-9A-Fa-f]{32}", key):
-            self.workshop_status.set_text(
-                tr("La clave debe tener 32 caracteres hexadecimales.")
+    def preserve_workshop_window_state(self):
+        xwindow = self.window.get_window()
+        if xwindow is None:
+            return
+        state = xwindow.get_state()
+        was_fullscreen = bool(state & self.Gdk.WindowState.FULLSCREEN)
+        was_maximized = bool(state & self.Gdk.WindowState.MAXIMIZED)
+        if was_fullscreen or was_maximized:
+            self.GLib.timeout_add(
+                500,
+                self.restore_workshop_window_state,
+                was_fullscreen,
+                was_maximized,
+            )
+
+    def restore_workshop_window_state(self, was_fullscreen, was_maximized):
+        xwindow = self.window.get_window()
+        if xwindow is None:
+            return False
+        state = xwindow.get_state()
+        if was_fullscreen and not state & self.Gdk.WindowState.FULLSCREEN:
+            self.window.fullscreen()
+        elif was_maximized and not state & self.Gdk.WindowState.MAXIMIZED:
+            self.window.maximize()
+        return False
+
+    def check_saved_steam_session(self):
+        if not self.ensure_steam_web():
+            return
+        self.steam_session_check_pending = True
+        self.set_steam_browser_status(tr("Comprobando sesión guardada…"))
+        cookie_manager = self.steam_web_context.get_cookie_manager()
+        cookie_manager.get_cookies(
+            "https://steamcommunity.com/",
+            None,
+            self.on_saved_steam_session_checked,
+            None,
+        )
+
+    def on_saved_steam_session_checked(self, cookie_manager, result, _data=None):
+        self.steam_session_check_pending = False
+        try:
+            cookies = cookie_manager.get_cookies_finish(result)
+        except self.GLib.Error as error:
+            self.set_steam_browser_status(
+                tr("No se pudo comprobar la sesión de Steam: {error}", error=error)
+            )
+            if self.steam_login_after_check:
+                self.steam_login_after_check = False
+                self.show_steam_qr_dialog()
+            return
+        show_login = self.steam_login_after_check
+        self.steam_login_after_check = False
+        self.steam_session_checked = True
+        try:
+            steam_cookies = self.restore_steam_cookies(cookies)
+        except workshop.WorkshopAuthenticationError:
+            self.set_steam_browser_status("")
+            if show_login:
+                self.show_steam_qr_dialog()
+            return
+        except (OSError, ValueError) as error:
+            self.set_steam_browser_status(
+                tr("No se pudo leer la sesión guardada: {error}", error=error)
             )
             return
-        self.preferences.data["steam_api_key"] = key
-        self.preferences.save()
-        self.workshop_key_entry.set_text("")
-        self.refresh_workshop_search_state()
-        self.reload_workshop_search()
-
-    def on_workshop_edge(self, _scroll, position):
-        if (
-            position == self.Gtk.PositionType.BOTTOM
-            and self.workshop_more.get_visible()
-            and self.workshop_more.get_sensitive()
-        ):
-            self.load_workshop_results()
-
-    def on_workshop_adult_toggled(self, button):
-        self.preferences.data["workshop_adult"] = button.get_active()
-        self.preferences.save()
-        self.reload_workshop_search()
-
-    def on_forget_steam_key(self, *_args):
-        self.preferences.data["steam_api_key"] = ""
-        self.preferences.save()
-        self.workshop_search_generation += 1
-        self.refresh_workshop_search_state()
-
-    def reload_workshop_search(self):
-        for child in self.workshop_results.get_children():
-            self.workshop_results.remove(child)
-        self.workshop_search_generation += 1
-        self.workshop_cursor = "*"
-        self.workshop_seen = set()
-        self.load_workshop_results()
-
-    def load_workshop_results(self):
-        key = self.preferences.data["steam_api_key"]
-        if not key:
+        if not steam_cookies.get("sessionid"):
+            self.refresh_saved_steam_session(steam_cookies)
             return
-        text = self.workshop_entry.get_text().strip()
-        cursor = self.workshop_cursor
-        generation = self.workshop_search_generation
-        mature = self.preferences.data["workshop_adult"]
-        self.workshop_more.set_sensitive(False)
-        self.workshop_status.set_text(tr("Cargando…"))
+        self.activate_steam_session(steam_cookies)
 
-        def work():
+    def refresh_saved_steam_session(self, cookies):
+        if self.steam_session_refresh is not None:
+            return
+        view = self.web_modules.WebView(web_context=self.steam_web_context)
+        guard = sources.WebGuard(self.web_modules, self.GLib)
+        guard.attach(view)
+        window = self.Gtk.OffscreenWindow()
+        window.set_default_size(800, 600)
+        window.add(view)
+        state = {
+            "cookies": cookies,
+            "guard": guard,
+            "view": view,
+            "window": window,
+            "cookie_check_pending": False,
+            "timeout": None,
+        }
+        self.steam_session_refresh = state
+        view.connect("load-changed", self.on_saved_steam_session_page_loaded, state)
+        window.show_all()
+        self.set_steam_browser_status(tr("Restaurando sesión guardada…"))
+        guard.navigate(view, "https://steamcommunity.com/")
+        state["timeout"] = self.GLib.timeout_add_seconds(
+            12, self.on_saved_steam_session_refresh_timeout, state
+        )
+
+    def on_saved_steam_session_page_loaded(self, _view, event, state):
+        if (
+            self.steam_session_refresh is not state
+            or event != self.web_modules.LoadEvent.FINISHED
+            or state["cookie_check_pending"]
+        ):
+            return
+        state["cookie_check_pending"] = True
+        cookie_manager = self.steam_web_context.get_cookie_manager()
+        cookie_manager.get_cookies(
+            "https://steamcommunity.com/",
+            None,
+            self.on_saved_steam_session_refreshed,
+            state,
+        )
+
+    def on_saved_steam_session_refreshed(
+        self, cookie_manager, result, state
+    ):
+        website_cookies = None
+        error_message = None
+        try:
+            website_cookies = cookie_manager.get_cookies_finish(result)
+        except self.GLib.Error as error:
+            error_message = tr(
+                "No se pudo renovar el identificador de Steam: {error}",
+                error=error,
+            )
+        if self.steam_session_refresh is not state:
+            return
+        cookies = state["cookies"]
+        if website_cookies is not None:
             try:
-                items, next_cursor = workshop.search(key, text, cursor, allow_mature=mature)
-                error = None
-            except ValueError:
-                items, next_cursor, error = [], "", tr("Clave de API no válida.")
-            except Exception as exc:  # network errors are shown to the user
-                items, next_cursor, error = [], "", str(exc)
-            self.GLib.idle_add(self.show_workshop_results, items, next_cursor, error, generation)
+                restored = self.restore_steam_cookies(website_cookies)
+                if restored.get("sessionid"):
+                    cookies = restored
+            except workshop.WorkshopAuthenticationError:
+                pass
+            except (OSError, ValueError) as error:
+                error_message = tr(
+                    "No se pudo leer la sesión guardada: {error}", error=error
+                )
+        self.finish_saved_steam_session_refresh(state, cookies, error_message)
 
-        threading.Thread(target=work, daemon=True).start()
+    def on_saved_steam_session_refresh_timeout(self, state):
+        if self.steam_session_refresh is state:
+            state["timeout"] = None
+            message = tr("Steam no generó un identificador de sesión a tiempo.")
+            self.finish_saved_steam_session_refresh(
+                state, state["cookies"], message
+            )
+        return False
 
-    def show_workshop_results(self, items, next_cursor, error, generation):
-        if generation != self.workshop_search_generation:
+    def finish_saved_steam_session_refresh(self, state, cookies, error_message=None):
+        if self.steam_session_refresh is not state:
+            return
+        self.steam_session_refresh = None
+        if state["timeout"] is not None:
+            self.GLib.source_remove(state["timeout"])
+        state["window"].destroy()
+        if not cookies.get("sessionid") and error_message is None:
+            error_message = tr("Steam no generó un identificador de sesión a tiempo.")
+        self.activate_steam_session(cookies)
+        if error_message:
+            self.set_steam_browser_status(error_message)
+
+    def restore_steam_cookies(self, website_cookies):
+        steam_cookies = workshop.steam_cookies_from_website_data(website_cookies)
+        if not steam_cookies.get("sessionid") and self.steam_session_path is not None:
+            session_id = workshop.load_steam_session_id(self.steam_session_path)
+            if session_id:
+                steam_cookies["sessionid"] = session_id
+        return steam_cookies
+
+    def on_steam_account_clicked(self, *_args):
+        if self.steam_authenticated:
+            return
+        if not self.steam_session_checked:
+            self.steam_login_after_check = True
+            if not self.steam_session_check_pending:
+                self.check_saved_steam_session()
+            return
+        self.show_steam_qr_dialog()
+
+    def activate_steam_session(self, cookies):
+        self.steam_cookies = cookies
+        self.steam_authenticated = True
+        self.steam_session_checked = True
+        persistence_error = None
+        session_id = cookies.get("sessionid")
+        if session_id and self.steam_session_path is not None:
+            try:
+                workshop.save_steam_session_id(self.steam_session_path, session_id)
+            except (OSError, ValueError) as error:
+                persistence_error = error
+        self.steam_reload_button.set_sensitive(True)
+        self.steam_account_button.set_no_show_all(False)
+        self.steam_account_button.show()
+        self.steam_browse_stack.set_visible_child_name("gallery")
+        self.set_steam_browser_status("")
+        self.load_steam_workshop()
+        if persistence_error is not None:
+            self.set_steam_browser_status(
+                tr("No se pudo guardar la sesión de Steam: {error}", error=persistence_error)
+            )
+
+    def show_steam_qr_dialog(self):
+        if not self.ensure_steam_web():
+            return
+        parent_window = self.window.get_window()
+        parent_state = parent_window.get_state() if parent_window is not None else 0
+        Gtk = self.Gtk
+        dialog = Gtk.Dialog(
+            title=tr("Iniciar sesión con QR"),
+            transient_for=self.window,
+            flags=Gtk.DialogFlags.MODAL,
+        )
+        dialog.get_style_context().add_class("steam-account-dialog")
+        dialog.set_default_size(520, 540)
+        dialog.add_button(tr("Cerrar"), Gtk.ResponseType.CLOSE)
+        content = dialog.get_content_area()
+        content.set_border_width(8)
+        instruction = Gtk.Label(
+            label=tr(
+                "Escanea y aprueba el QR con la aplicación móvil de Steam. "
+                "Xalive no solicita ni guarda tu contraseña."
+            ),
+            xalign=0.5,
+        )
+        instruction.set_line_wrap(True)
+        instruction.set_max_width_chars(52)
+        instruction.get_style_context().add_class("dim-label")
+        content.pack_start(instruction, False, False, 4)
+
+        login_content = self.web_modules.UserContentManager()
+        qr_only_style = self.web_modules.UserStyleSheet.new(
+            "html, body { min-width: 440px !important; }"
+            "section[aria-labelledby] { width: 100% !important; "
+            "min-width: 440px !important; }"
+            "section[aria-labelledby] form { display: none !important; }"
+            "section[aria-labelledby] > div:nth-child(2), "
+            "section[aria-labelledby] > div:nth-child(2) > div:first-child "
+            "{ width: 100% !important; min-width: 400px !important; }",
+            self.web_modules.UserContentInjectedFrames.TOP_FRAME,
+            self.web_modules.UserStyleLevel.USER,
+            None,
+            None,
+        )
+        login_content.add_style_sheet(qr_only_style)
+        login_view = self.web_modules.WebView(
+            web_context=self.steam_web_context,
+            user_content_manager=login_content,
+        )
+        login_view.set_hexpand(True)
+        login_view.set_vexpand(True)
+        login_view.set_size_request(440, 420)
+        login_guard = sources.WebGuard(self.web_modules, self.GLib)
+        login_guard.attach(login_view)
+        content.pack_start(login_view, True, True, 0)
+        self.steam_guard = login_guard
+        self.steam_login_cookie_check_pending = False
+        dialog.show_all()
+        login_guard.navigate(login_view, "https://steamcommunity.com/login/home/?l=english")
+        self.GLib.timeout_add_seconds(1, self.poll_steam_login, dialog)
+        dialog.run()
+        dialog.destroy()
+        login_view.destroy()
+        self.steam_guard = None
+        if parent_state & self.Gdk.WindowState.FULLSCREEN:
+            self.window.fullscreen()
+        elif parent_state & self.Gdk.WindowState.MAXIMIZED:
+            self.window.maximize()
+
+    def poll_steam_login(self, dialog):
+        if not dialog.get_visible() or self.steam_authenticated:
             return False
-        self.workshop_more.set_sensitive(True)
-        if error:
-            self.workshop_status.set_text(tr("No se pudo cargar: {error}", error=error))
+        if self.steam_login_cookie_check_pending:
+            return True
+        self.steam_login_cookie_check_pending = True
+        cookie_manager = self.steam_web_context.get_cookie_manager()
+        cookie_manager.get_cookies(
+            "https://steamcommunity.com/",
+            None,
+            self.on_steam_login_cookies,
+            dialog,
+        )
+        return True
+
+    def on_steam_login_cookies(self, cookie_manager, result, dialog):
+        self.steam_login_cookie_check_pending = False
+        if not dialog.get_visible():
+            return
+        try:
+            cookies = cookie_manager.get_cookies_finish(result)
+        except self.GLib.Error as error:
+            self.set_steam_browser_status(
+                tr("No se pudo comprobar la sesión de Steam: {error}", error=error)
+            )
+            return
+        try:
+            steam_cookies = self.restore_steam_cookies(cookies)
+        except workshop.WorkshopAuthenticationError:
+            return
+        except (OSError, ValueError) as error:
+            self.set_steam_browser_status(
+                tr("No se pudo leer la sesión guardada: {error}", error=error)
+            )
+            return
+        self.activate_steam_session(steam_cookies)
+        dialog.response(self.Gtk.ResponseType.ACCEPT)
+
+    def on_steam_logout_clicked(self, *_args):
+        self.steam_authenticated = False
+        self.steam_cookies = {}
+        self.clear_steam_workshop_selection()
+        self.steam_session_checked = True
+        self.steam_login_after_check = False
+        self.steam_reload_button.set_sensitive(False)
+        self.steam_account_button.hide()
+        self.steam_account_button.set_no_show_all(True)
+        self.steam_result_generation += 1
+        for child in self.steam_results_flow.get_children():
+            self.steam_results_flow.remove(child)
+        self.steam_more_button.hide()
+        self.steam_browse_stack.set_visible_child_name("signed-out")
+        self.set_steam_browser_status("")
+        if self.steam_session_path is not None:
+            try:
+                workshop.clear_steam_session_id(self.steam_session_path)
+            except OSError as error:
+                self.set_steam_browser_status(
+                    tr("No se pudo borrar la sesión guardada: {error}", error=error)
+                )
+        if self.steam_web_context is not None:
+            manager = self.steam_web_context.get_cookie_manager()
+            manager.delete_all_cookies(
+                None,
+                self.on_steam_cookies_deleted,
+                None,
+            )
+
+    def on_steam_cookies_deleted(self, cookie_manager, result, _data=None):
+        try:
+            cookie_manager.delete_all_cookies_finish(result)
+        except self.GLib.Error as error:
+            self.set_steam_browser_status(
+                tr("No se pudo cerrar la sesión de Steam: {error}", error=error)
+            )
+
+    def load_steam_workshop(self, page=1):
+        if not self.steam_authenticated:
+            self.steam_browse_stack.set_visible_child_name("signed-out")
+            return
+        append = page > 1
+        if not append:
+            page = 1
+            for child in self.steam_results_flow.get_children():
+                self.steam_results_flow.remove(child)
+            self.clear_steam_workshop_selection()
+            self.steam_more_button.hide()
+        else:
+            self.steam_more_button.set_sensitive(False)
+        self.steam_result_generation += 1
+        generation = self.steam_result_generation
+        self.set_steam_browser_status(tr("Cargando Workshop…"))
+        query = self.workshop_entry.get_text().strip()
+        sort = self.workshop_sort_combo.get_active_id() or "trend"
+        cookies = dict(self.steam_cookies)
+        future = self.thumb_pool.submit(
+            workshop.search_workshop, query, sort, page, cookies
+        )
+        future.add_done_callback(
+            lambda completed: self.GLib.idle_add(
+                self.on_steam_workshop_loaded,
+                completed,
+                generation,
+                page,
+                append,
+            )
+        )
+
+    def on_steam_workshop_loaded(self, future, generation, page, append):
+        if generation != self.steam_result_generation or not self.steam_authenticated:
             return False
-        fresh = [item for item in items if item["id"] not in self.workshop_seen]
-        for item in fresh:
-            self.workshop_seen.add(item["id"])
-            self.workshop_results.add(self.create_workshop_card(item, generation))
-        self.workshop_results.show_all()
-        self.workshop_cursor = next_cursor
-        self.workshop_more.set_visible(bool(next_cursor and fresh))
-        self.workshop_status.set_text(
-            "" if fresh else tr("No hay más resultados.")
+        try:
+            result = future.result()
+        except workshop.WorkshopAuthenticationError:
+            self.on_steam_logout_clicked()
+            self.set_steam_browser_status(tr("La sesión expiró. Inicia sesión de nuevo con QR."))
+            return False
+        except (OSError, ValueError, RuntimeError) as error:
+            self.steam_more_button.set_sensitive(True)
+            self.set_steam_browser_status(
+                tr("No se pudo cargar Steam Workshop: {error}", error=error)
+            )
+            return False
+        session_id = result.get("sessionid")
+        persistence_error = None
+        if session_id:
+            self.steam_cookies["sessionid"] = session_id
+            if self.steam_session_path is not None:
+                try:
+                    workshop.save_steam_session_id(
+                        self.steam_session_path, session_id
+                    )
+                except (OSError, ValueError) as error:
+                    persistence_error = error
+        items = result["items"]
+        if not append and not items:
+            self.clear_steam_workshop_selection()
+            self.set_steam_browser_status(
+                tr("No se pudo guardar la sesión de Steam: {error}", error=persistence_error)
+                if persistence_error
+                else tr("No se encontraron wallpapers.")
+            )
+            self.steam_result_pages = result["pages"]
+            return False
+        if not append:
+            self.clear_steam_workshop_selection()
+        self.refresh_wallpaper_engine_state()
+        for item in items:
+            self.steam_results_flow.add(
+                self.create_steam_workshop_card(item, generation)
+            )
+        self.steam_results_flow.show_all()
+        if not append and self.steam_results_flow.get_children():
+            first = self.steam_results_flow.get_children()[0]
+            self.steam_results_flow.select_child(first)
+        self.steam_result_page = page
+        self.steam_result_pages = result["pages"]
+        self.steam_more_button.set_visible(page < self.steam_result_pages)
+        self.steam_more_button.set_sensitive(True)
+        details_error = result.get("details_error")
+        self.set_steam_browser_status(
+            tr("No se pudo guardar la sesión de Steam: {error}", error=persistence_error)
+            if persistence_error
+            else tr(
+                "No se pudieron cargar las vistas previas animadas de Steam: {error}",
+                error=details_error,
+            )
+            if details_error
+            else ""
         )
         return False
 
-    def create_workshop_card(self, item, generation):
+    def create_steam_workshop_card(self, item, generation):
         Gtk = self.Gtk
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        card.set_border_width(2)
-        image = Gtk.Image.new_from_icon_name("video-x-generic", Gtk.IconSize.DIALOG)
-        image.set_size_request(WORKSHOP_THUMB_SIZE, WORKSHOP_THUMB_SIZE)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.set_size_request(160, 160)
+        card.set_border_width(5)
+        card.get_style_context().add_class("wallpaper-card")
+        image = self.create_preview_area(
+            WORKSHOP_THUMB_WIDTH, WORKSHOP_THUMB_HEIGHT
+        )
+        image.workshop_item_id = item["id"]
+        image.preview_poster_pixbuf = None
         card.pack_start(image, False, False, 0)
+        preview_status = Gtk.Label(label=tr("Cargando…"))
+        preview_status.set_max_width_chars(16)
+        preview_status.set_ellipsize(self.Pango.EllipsizeMode.END)
+        preview_status.set_no_show_all(True)
+        preview_status.show()
+        card.pack_start(preview_status, False, False, 0)
+        image.preview_status_label = preview_status
         title = Gtk.Label(label=item["title"])
-        title.get_style_context().add_class("thumb-title")
-        title.set_xalign(0)
-        title.set_max_width_chars(18)
+        title.set_max_width_chars(12)
         title.set_ellipsize(self.Pango.EllipsizeMode.END)
         title.set_tooltip_text(item["title"])
         card.pack_start(title, False, False, 0)
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        detail = Gtk.Label(label=f"★ {item['subscriptions']:,}")
-        detail.get_style_context().add_class("dim-label")
-        row.pack_start(detail, True, True, 0)
-        detail.set_xalign(0)
-        if self.preferences.data["steam_user"]:
-            download = Gtk.Button(label="⬇")
-            download.set_tooltip_text(tr("Descargar"))
-            download.connect("clicked", self.on_download_workshop_item, item)
-            row.pack_start(download, False, False, 0)
-        button = Gtk.Button(label="↗")
-        button.set_tooltip_text(tr("Abrir en Steam"))
-        button.connect("clicked", self.on_open_workshop_item, item["id"])
-        row.pack_start(button, False, False, 0)
-        card.pack_start(row, False, False, 0)
+        card.workshop_item = item
+        card.preview_area = image
 
-        def fetch_thumb():
-            if generation != self.workshop_search_generation or not item["preview"]:
-                return
+        def fetch_preview():
             try:
-                data, _ = sources.fetch(item["preview"])
-            except Exception:
+                data = cached_preview_data(
+                    item["preview"],
+                    lambda: workshop.fetch_workshop_preview(item["preview"]),
+                    self.preferences.data["preview_cache"],
+                )
+                pixbuf = self.decode_preview_pixbuf(
+                    data, WORKSHOP_THUMB_WIDTH, WORKSHOP_THUMB_HEIGHT
+                )
+                animation = self.decode_preview_animation(data)
+            except (OSError, ValueError, RuntimeError, self.GLib.Error) as error:
+                self.GLib.idle_add(
+                    self.set_steam_preview_error, str(error), generation
+                )
+                self.GLib.idle_add(
+                    self.set_steam_workshop_card_preview_unavailable,
+                    image,
+                    generation,
+                )
                 return
-            self.GLib.idle_add(self.set_workshop_image, image, data, generation)
+            self.GLib.idle_add(
+                self.set_steam_workshop_card_image,
+                image,
+                data,
+                pixbuf,
+                animation,
+                generation,
+            )
 
-        self.thumb_pool.submit(fetch_thumb)
+        self.thumb_pool.submit(fetch_preview)
         return card
 
-    def set_workshop_image(self, image, data, generation):
-        if generation != self.workshop_search_generation:
-            return False
-        try:
-            stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
-            pixbuf = self.GdkPixbuf.Pixbuf.new_from_stream_at_scale(
-                stream, WORKSHOP_THUMB_SIZE, WORKSHOP_THUMB_SIZE, True, None
+    def set_steam_preview_error(self, message, generation):
+        if generation == self.steam_result_generation and self.steam_authenticated:
+            self.set_steam_browser_status(
+                tr("No se pudo cargar una vista previa: {error}", error=message)
             )
-            image.set_from_pixbuf(pixbuf)
-        except self.GLib.Error:
-            pass
         return False
 
-    def on_steam_user_changed(self, entry):
-        user = entry.get_text().strip()
-        if user and not workshop.USER_PATTERN.fullmatch(user):
-            entry.get_style_context().add_class("error")
+    def set_steam_workshop_card_preview_unavailable(self, image, generation):
+        if generation == self.steam_result_generation and self.steam_authenticated:
+            image.preview_status_label.set_text(tr("Sin vista previa"))
+            image.preview_status_label.show()
+        return False
+
+    def set_steam_workshop_card_image(
+        self, image, data, pixbuf, animation, generation
+    ):
+        if generation != self.steam_result_generation or not self.steam_authenticated:
+            return False
+        image.preview_poster_pixbuf = pixbuf
+        image.preview_data = data
+        self.set_preview_animation(image, animation)
+        image.preview_status_label.hide()
+        if (
+            self.selected_steam_item is not None
+            and self.selected_steam_item["id"] == image.workshop_item_id
+        ):
+            self.steam_detail_preview_item_id = image.workshop_item_id
+            self.set_preview_animation(self.steam_detail_preview, animation)
+        self.schedule_preview_cache_status()
+        return False
+
+    def on_steam_subscribe_clicked(self, button, item):
+        button.set_sensitive(False)
+        button.set_label(tr("Suscribiendo…"))
+        cookies = dict(self.steam_cookies)
+        future = self.thumb_pool.submit(
+            self.subscribe_and_request_steam_download, item["id"], cookies
+        )
+        future.add_done_callback(
+            lambda completed: self.GLib.idle_add(
+                self.on_steam_subscribe_finished, completed, button, item["id"]
+            )
+        )
+
+    def subscribe_and_request_steam_download(self, item_id, cookies):
+        workshop.subscribe_workshop_item(item_id, cookies)
+        try:
+            return workshop.launch_wallpaper_engine_for_workshop_sync(), None
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            return False, str(error)
+
+    def on_steam_subscribe_finished(self, future, button, item_id):
+        if not self.steam_authenticated:
+            return False
+        is_current_item = (
+            self.selected_steam_item is not None
+            and self.selected_steam_item["id"] == item_id
+        )
+        try:
+            opened_in_steam, launch_error = future.result()
+        except workshop.WorkshopAuthenticationError:
+            self.on_steam_logout_clicked()
+            self.set_steam_browser_status(tr("La sesión expiró. Inicia sesión de nuevo con QR."))
+            return False
+        except (OSError, ValueError, RuntimeError) as error:
+            if is_current_item:
+                button.set_label(tr("Suscribirse"))
+                button.set_sensitive(True)
+            self.set_steam_browser_status(
+                tr("No se pudo suscribir al wallpaper: {error}", error=error)
+            )
+            return False
+        if is_current_item:
+            button.set_label(tr("Suscrito"))
+        if opened_in_steam:
+            self.set_steam_browser_status(
+                tr(
+                    "Suscripción añadida. Se pidió a Steam abrir Wallpaper Engine "
+                    "para procesarla; Steam gestiona la descarga."
+                )
+            )
+        else:
+            self.set_steam_browser_status(
+                tr(
+                    "Suscrito, pero no se pudo iniciar Wallpaper Engine para procesar "
+                    "la descarga: {error}",
+                    error=launch_error or tr("No se encontró el cliente de Steam."),
+                )
+            )
+        return False
+
+    def refresh_wallpaper_engine_state(self):
+        installed = workshop.wallpaper_engine_installed()
+        self.workshop_engine_button.set_visible(not installed)
+        self.workshop_engine_notice.set_text(
+            ""
+            if installed
+            else tr(
+                "Instala Wallpaper Engine en Steam para que Steam descargue los wallpapers suscritos."
+            )
+        )
+        return installed
+
+    def on_install_wallpaper_engine(self, *_args):
+        try:
+            opened = workshop.open_wallpaper_engine_install()
+        except (OSError, subprocess.SubprocessError) as error:
+            self.set_steam_browser_status(
+                tr("No se pudo abrir la instalación de Steam: {error}", error=error)
+            )
             return
-        entry.get_style_context().remove_class("error")
-        if user != self.preferences.data["steam_user"]:
-            self.preferences.data["steam_user"] = user
-            self.preferences.save()
-            if hasattr(self, "workshop_results") and self.preferences.data["steam_api_key"]:
-                self.reload_workshop_search()
+        if opened == "steam":
+            message = tr(
+                "Steam abrió la página de Wallpaper Engine. Instálalo y luego "
+                "suscríbete desde la Workshop."
+            )
+        else:
+            message = tr("Se abrió la página de Wallpaper Engine en el navegador.")
+        self.set_steam_browser_status(message)
 
     def reload_steam_folders(self):
         Gtk = self.Gtk
@@ -3057,122 +4456,6 @@ class WallpaperApp:
         self.reload_steam_folders()
         self.reload_workshop()
 
-    def on_forget_steam_password(self, button):
-        workshop.forget_password()
-        button.set_sensitive(False)
-
-    def ask_steam_secret(self, kind):
-        """Called from the download thread; shows a dialog and waits for the answer."""
-        if kind == "password" and not self.password_tried:
-            saved = workshop.load_password()
-            if saved:
-                self.password_tried = True
-                return saved
-        self.password_tried = True
-        done = threading.Event()
-        answer = []
-
-        def show():
-            Gtk = self.Gtk
-            password = kind == "password"
-            dialog = Gtk.MessageDialog(
-                transient_for=self.window,
-                modal=True,
-                message_type=Gtk.MessageType.QUESTION,
-                buttons=Gtk.ButtonsType.OK_CANCEL,
-                text=tr("Contraseña de Steam") if password else tr("Código de Steam Guard"),
-            )
-            dialog.format_secondary_text(
-                tr("Solo se envía a steamcmd. Si lo marcas, se guarda solo en este equipo.")
-                if password
-                else tr("Escribe el código de tu correo o de la app de Steam.")
-            )
-            entry = Gtk.Entry()
-            entry.set_visibility(not password)
-            entry.set_activates_default(True)
-            dialog.set_default_response(Gtk.ResponseType.OK)
-            dialog.get_content_area().pack_start(entry, False, False, 6)
-            remember = Gtk.CheckButton(label=tr("Recordar en este equipo"))
-            remember.set_active(True)
-            if password:
-                dialog.get_content_area().pack_start(remember, False, False, 0)
-            dialog.show_all()
-            if dialog.run() == Gtk.ResponseType.OK and entry.get_text():
-                answer.append(entry.get_text())
-                if password and remember.get_active():
-                    try:
-                        workshop.save_password(entry.get_text())
-                    except OSError as error:
-                        print(f"Could not save the password: {error}", file=sys.stderr)
-            entry.set_text("")
-            dialog.destroy()
-            done.set()
-            return False
-
-        self.GLib.idle_add(show)
-        done.wait(600)
-        return answer[0] if answer else None
-
-    def on_download_workshop_item(self, button, item):
-        if getattr(self, "workshop_downloading", False):
-            self.workshop_status.set_text(tr("Ya hay una descarga en curso."))
-            return
-        if workshop.steam_client_running():
-            # steamcmd would log the open Steam client out, so subscribe through it
-            workshop.open_in_steam(item["id"])
-            self.workshop_status.set_text(
-                tr("Steam está abierto: pulsa «Suscribirse» en su ventana.")
-            )
-            return
-        self.workshop_downloading = True
-        self.password_tried = False
-        user = self.preferences.data["steam_user"]
-        title = item["title"]
-        button.set_sensitive(False)
-
-        def progress(text):
-            self.GLib.idle_add(
-                self.workshop_status.set_text, tr("Descargando: {name}", name=text[:90])
-            )
-
-        def work():
-            try:
-                workshop.download_item(item["id"], user, self.ask_steam_secret, progress)
-                error = None
-            except workshop.DownloadError as exc:
-                error = str(exc)
-            except Exception as exc:  # network and process errors are shown to the user
-                error = str(exc)
-            self.GLib.idle_add(self.finish_workshop_download, button, title, error)
-
-        self.workshop_status.set_text(tr("Descargando: {name}", name=title))
-        threading.Thread(target=work, daemon=True).start()
-
-    def finish_workshop_download(self, button, title, error):
-        self.workshop_downloading = False
-        button.set_sensitive(True)
-        if error:
-            self.workshop_status.set_text(tr("No se pudo descargar: {error}", error=error))
-        else:
-            self.workshop_status.set_text(
-                tr("Descargado: {title}. Ya está en «Suscritos».", title=title)
-            )
-            self.forget_password_button.set_sensitive(workshop.load_password() is not None)
-            self.reload_workshop()
-        return False
-
-    def on_open_workshop_item(self, _button, item_id):
-        try:
-            opened = workshop.open_in_steam(item_id)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self.workshop_status.set_text(tr("No se pudo abrir Steam: {error}", error=error))
-            return
-        self.workshop_status.set_text(
-            tr("Pulsa «Suscribirse» en Steam; luego vuelve a «Suscritos» y pulsa Actualizar.")
-            if opened == "steam"
-            else tr("No se encontró Steam; se abrió la página en el navegador.")
-        )
-
     def choose_folder(self, *_args):
         dialog = self.Gtk.FileChooserDialog(
             title=tr("Carpeta de wallpapers"),
@@ -3216,22 +4499,52 @@ class WallpaperApp:
             self.folder_label.set_text(tr("Ninguna carpeta seleccionada"))
         self.fill_flow("library", self.library_flow, entries)
 
-    def reload_workshop(self):
-        entries = [
-            (video, title, f"{title}\n{video}") for title, video in workshop.workshop_videos()
-        ]
+    def filter_library_child(self, child, _data=None):
+        query = self.library_search.get_text().strip().casefold()
+        if not query:
+            return True
+        path = child.get_child().video_path
+        return query in Path(path).name.casefold()
+
+    def workshop_files_signature(self, videos):
+        signature = []
+        for _title, video in videos:
+            try:
+                stat = video.stat()
+            except OSError:
+                continue
+            signature.append((str(video), _title, stat.st_mtime_ns, stat.st_size))
+        return tuple(sorted(signature))
+
+    def poll_workshop_downloads(self):
+        if self.main_stack.get_visible_child() is self.workshop_page:
+            self.refresh_wallpaper_engine_state()
+            videos = workshop.workshop_videos()
+            if self.workshop_files_signature(videos) != self.workshop_signature:
+                self.reload_workshop(videos)
+        return True
+
+    def reload_workshop(self, videos=None):
+        videos = workshop.workshop_videos() if videos is None else videos
+        self.workshop_signature = self.workshop_files_signature(videos)
+        entries = [(video, title, f"{title}\n{video}") for title, video in videos]
         if entries and self.preferences.data["workshop_favorites_only"]:
             favorites = set(self.preferences.data["favorites"])
             entries = [entry for entry in entries if str(entry[0]) in favorites]
+        installed = self.refresh_wallpaper_engine_state()
         if entries:
             self.workshop_label.set_text(
                 tr("{count} wallpapers de video de Wallpaper Engine", count=len(entries))
             )
+        elif not installed:
+            self.workshop_label.set_text(
+                tr("Instala Wallpaper Engine en Steam para descargar sus wallpapers.")
+            )
         else:
             self.workshop_label.set_text(
                 tr(
-                    "No hay wallpapers de video. Instala Wallpaper Engine en Steam, "
-                    "suscríbete a algunos en su Workshop y pulsa Actualizar."
+                    "Todavía no hay wallpapers suscritos. Explora la Workshop, inicia sesión "
+                    "con QR y pulsa Suscribirse."
                 )
             )
         self.fill_flow("workshop", self.workshop_flow, entries)
@@ -3244,20 +4557,28 @@ class WallpaperApp:
         items = []
         for video, text, tooltip in entries:
             card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=4)
+            card.set_size_request(144, 144)
             card.set_border_width(4)
-            image = self.Gtk.Image.new_from_icon_name("video-x-generic", self.Gtk.IconSize.DIALOG)
-            image.set_size_request(THUMB_WIDTH, THUMB_HEIGHT)
+            card.get_style_context().add_class("wallpaper-card")
+            if key == "workshop":
+                image = self.create_preview_area(THUMB_WIDTH, THUMB_HEIGHT)
+            else:
+                image = self.Gtk.Image.new_from_icon_name(
+                    "video-x-generic", self.Gtk.IconSize.DIALOG
+                )
+                image.set_size_request(THUMB_WIDTH, THUMB_HEIGHT)
             card.pack_start(image, False, False, 0)
             label = self.Gtk.Label(label=text)
-            label.set_max_width_chars(16)
+            label.set_max_width_chars(10)
             label.set_ellipsize(self.Pango.EllipsizeMode.END)
-            line = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=2)
+            line = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=4)
             line.pack_start(label, True, True, 0)
             star = self.Gtk.Button(
                 label="★" if str(video) in self.preferences.data["favorites"] else "☆"
             )
             star.set_relief(self.Gtk.ReliefStyle.NONE)
             star.set_focus_on_click(False)
+            star.set_size_request(24, 24)
             star.set_tooltip_text(tr("Favorito"))
             star.connect("clicked", self.on_star_clicked, str(video), key)
             line.pack_start(star, False, False, 0)
@@ -3271,9 +4592,15 @@ class WallpaperApp:
         flow.show_all()
         threading.Thread(
             target=self.generate_thumbnails,
-            args=(items, key, self.generations[key]),
+            args=(
+                items,
+                key,
+                self.generations[key],
+                self.preferences.data["preview_cache"],
+            ),
             daemon=True,
         ).start()
+        self.update_navigation_buttons()
 
     def on_star_clicked(self, button, video, key):
         favorites = self.preferences.data["favorites"]
@@ -3314,49 +4641,100 @@ class WallpaperApp:
         key = hashlib.sha1(f"{video}:{stat.st_mtime_ns}:{stat.st_size}".encode()).hexdigest()
         return THUMB_CACHE / f"{key}.jpg"
 
-    def generate_thumbnails(self, items, key, generation):
-        THUMB_CACHE.mkdir(parents=True, exist_ok=True)
+    def thumbnail_paths(self, video):
+        first = self.thumbnail_path(video)
+        return [first] + [
+            first.with_name(f"{first.stem}-{index}{first.suffix}")
+            for index in range(1, THUMBNAIL_FRAME_COUNT)
+        ]
+
+    def generate_thumbnails(self, items, key, generation, cache_enabled):
+        if cache_enabled:
+            THUMB_CACHE.mkdir(parents=True, exist_ok=True)
         for video, image in items:
             if generation != self.generations[key]:
                 return
             try:
-                target = self.thumbnail_path(video)
-                if not target.exists():
-                    with tempfile.TemporaryDirectory() as tmp:
-                        subprocess.run(
-                            [
-                                self.controller.mpv,
-                                "--no-config",
-                                "--no-audio",
-                                "--vo=image",
-                                "--vo-image-format=jpg",
-                                f"--vo-image-outdir={tmp}",
-                                "--frames=1",
-                                "--start=10%",
-                                "--vf=scale=480:-2",
-                                str(video),
-                            ],
-                            capture_output=True,
-                            timeout=30,
-                        )
-                        frames = sorted(Path(tmp).glob("*.jpg"))
-                        if not frames:
-                            continue
-                        shutil.copyfile(frames[0], target)
+                targets = self.thumbnail_paths(video)
+                if cache_enabled and all(path.exists() for path in targets):
+                    frame_data = [path.read_bytes() for path in targets]
+                    self.GLib.idle_add(
+                        self.set_thumbnail_frames, image, frame_data, key, generation
+                    )
+                    continue
+                with tempfile.TemporaryDirectory() as tmp:
+                    subprocess.run(
+                        [
+                            self.controller.mpv,
+                            "--no-config",
+                            "--no-audio",
+                            "--vo=image",
+                            "--vo-image-format=jpg",
+                            f"--vo-image-outdir={tmp}",
+                            "--frames=8",
+                            "--start=10%",
+                            "--vf=fps=4,scale=480:-2",
+                            str(video),
+                        ],
+                        capture_output=True,
+                        timeout=30,
+                    )
+                    frames = sorted(Path(tmp).glob("*.jpg"))
+                    if not frames:
+                        continue
+                    frames = frames[:THUMBNAIL_FRAME_COUNT]
+                    if cache_enabled:
+                        for frame, target in zip(frames, targets):
+                            shutil.copyfile(frame, target)
+                    frame_data = [frame.read_bytes() for frame in frames]
+                    self.GLib.idle_add(
+                        self.set_thumbnail_frames,
+                        image,
+                        frame_data,
+                        key,
+                        generation,
+                    )
             except (OSError, subprocess.SubprocessError):
                 continue
-            self.GLib.idle_add(self.set_thumbnail, image, target, key, generation)
 
-    def set_thumbnail(self, image, path, key, generation):
+    def set_thumbnail_frames(self, image, frame_data, key, generation):
         if generation != self.generations[key]:
             return False
+        if isinstance(image, self.Gtk.Image):
+            frame_data = frame_data[:1]
         try:
-            pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                str(path), THUMB_WIDTH, THUMB_HEIGHT, True
-            )
+            pixbufs = []
+            for data in frame_data:
+                stream = self.Gio.MemoryInputStream.new_from_bytes(
+                    self.GLib.Bytes.new(data)
+                )
+                pixbufs.append(
+                    self.GdkPixbuf.Pixbuf.new_from_stream_at_scale(
+                        stream, THUMB_WIDTH, THUMB_HEIGHT, True, None
+                    )
+                )
         except self.GLib.Error:
             return False
-        image.set_from_pixbuf(pixbuf)
+        if isinstance(image, self.Gtk.Image):
+            image.set_from_pixbuf(pixbufs[0])
+        elif len(pixbufs) > 1:
+            width, height = pixbufs[0].get_width(), pixbufs[0].get_height()
+            animation = self.GdkPixbuf.PixbufSimpleAnim.new(width, height, 4.0)
+            for pixbuf in pixbufs:
+                if pixbuf.get_width() != width or pixbuf.get_height() != height:
+                    pixbuf = pixbuf.scale_simple(
+                        width, height, self.GdkPixbuf.InterpType.BILINEAR
+                    )
+                animation.add_frame(pixbuf)
+            animation.set_loop(True)
+            self.set_preview_animation(image, animation)
+        else:
+            self.stop_preview_area(image)
+            image.preview_pixbuf = pixbufs[0]
+            image.preview_animation = None
+            image.preview_iter = None
+            image.queue_draw()
+        self.schedule_preview_cache_status()
         return False
 
     def on_library_selected(self, flow, child=None):
@@ -3374,9 +4752,63 @@ class WallpaperApp:
         for other in (self.library_flow, getattr(self, "workshop_flow", None)):
             if other is not None and other is not flow:
                 other.unselect_all()
+        self.active_flow = flow
         self.video = child.get_child().video_path
         self.update_selected_video()
         self.update_delete_button()
+        self.update_navigation_buttons()
+
+    def update_navigation_buttons(self):
+        if not hasattr(self, "previous_button"):
+            return
+        available = bool(
+            self.active_flow is not None
+            and any(
+                child.get_child_visible()
+                for child in self.active_flow.get_children()
+            )
+        )
+        self.previous_button.set_sensitive(available)
+        self.next_button.set_sensitive(available)
+
+    def navigate_wallpapers(self, _button, direction):
+        flow = self.active_flow
+        children = (
+            [child for child in flow.get_children() if child.get_child_visible()]
+            if flow is not None
+            else []
+        )
+        if not children:
+            return
+        selected = flow.get_selected_children()
+        current_index = None
+        if selected:
+            selected_video = selected[0].get_child().video_path
+            current_index = next(
+                (
+                    index
+                    for index, child in enumerate(children)
+                    if child.get_child().video_path == selected_video
+                ),
+                None,
+            )
+        if current_index is None and self.video is not None:
+            current_index = next(
+                (
+                    index
+                    for index, child in enumerate(children)
+                    if child.get_child().video_path == self.video
+                ),
+                None,
+            )
+        if current_index is None:
+            current_index = -1 if direction > 0 else 0
+        target = children[(current_index + direction) % len(children)]
+        flow.select_child(target)
+        self.active_flow = flow
+        self.video = target.get_child().video_path
+        self.update_selected_video()
+        self.apply_wallpaper()
 
     def update_delete_button(self):
         if not hasattr(self, "workshop_delete_button"):
@@ -3428,12 +4860,33 @@ class WallpaperApp:
         self.reload_workshop()
 
     def update_selected_video(self):
+        if hasattr(self, "generations"):
+            self.generations["selection"] += 1
         if self.video is None:
             self.file_label.set_text(tr("Ningún video seleccionado"))
             self.file_label.set_tooltip_text(tr("Selecciona un archivo de video"))
+            if hasattr(self, "selected_preview"):
+                self.stop_preview_area(self.selected_preview)
+                self.selected_preview.preview_pixbuf = None
+                self.selected_preview.preview_animation = None
+                self.selected_preview.preview_iter = None
+                self.selected_preview.queue_draw()
             return
         self.file_label.set_text(self.video.name)
         self.file_label.set_tooltip_text(str(self.video))
+        if not hasattr(self, "generations") or not self.video.is_file():
+            return
+        generation = self.generations["selection"]
+        threading.Thread(
+            target=self.generate_thumbnails,
+            args=(
+                [(self.video, self.selected_preview)],
+                "selection",
+                generation,
+                self.preferences.data["preview_cache"],
+            ),
+            daemon=True,
+        ).start()
 
     def pick_video_file(self, title, current=None):
         dialog = self.Gtk.FileChooserDialog(
@@ -3600,7 +5053,7 @@ class WallpaperApp:
 
     def begin_pick(self, _item, desktop, page):
         self.pick_desktop = desktop
-        self.notebook.set_current_page(self.notebook.page_num(page))
+        self.main_stack.set_visible_child(page)
         self.status.set_text(
             tr("Elige el wallpaper para el escritorio {number}.", number=desktop + 1)
         )
@@ -3612,7 +5065,7 @@ class WallpaperApp:
         if not self.per_desktop_switch.get_active():
             self.per_desktop_switch.set_active(True)
         self.refresh_desktop_summary()
-        self.notebook.set_current_page(self.notebook.page_num(self.settings_page))
+        self.main_stack.set_visible_child(self.settings_page)
         self.status.set_text(
             tr("Escritorio {number}: {name}", number=desktop + 1, name=video.stem)
         )
@@ -3681,6 +5134,27 @@ class WallpaperApp:
         if not self.window.get_visible():
             self.present()
 
+    def toggle_fullscreen(self, *_args):
+        xwindow = self.window.get_window()
+        if xwindow is not None and xwindow.get_state() & self.Gdk.WindowState.FULLSCREEN:
+            self.window.unfullscreen()
+        else:
+            self.window.fullscreen()
+
+    def on_window_key_press(self, _window, event):
+        if event.keyval == self.Gdk.KEY_F11:
+            self.toggle_fullscreen()
+            return True
+        xwindow = self.window.get_window()
+        if (
+            event.keyval == self.Gdk.KEY_Escape
+            and xwindow is not None
+            and xwindow.get_state() & self.Gdk.WindowState.FULLSCREEN
+        ):
+            self.window.unfullscreen()
+            return True
+        return False
+
     def running_window_classes(self):
         result = subprocess.run(["wmctrl", "-lx"], capture_output=True, text=True)
         classes = set()
@@ -3729,7 +5203,9 @@ class WallpaperApp:
         for child in self.monitors_grid.get_children():
             self.monitors_grid.remove(child)
         saved = self.preferences.data["monitor_modes"]
-        outputs = query_outputs()
+        outputs = [
+            output for output in query_outputs() if output["geometry"] is not None
+        ]
         videos = self.preferences.data["monitor_videos"]
         for number, output in enumerate(outputs):
             row = number * 2
@@ -3896,6 +5372,72 @@ class WallpaperApp:
         self.preferences.save()
         self.status.set_text(tr("El idioma cambia al reiniciar Xalive Wallpaper."))
 
+    def format_cache_size(self, size):
+        if size == 0:
+            return tr("0 KB")
+        if size < 1024:
+            return tr("<1 KB")
+        if size < 1024 * 1024:
+            return tr("{size} KB", size=size // 1024)
+        return tr("{size} MB", size=f"{size / (1024 * 1024):.1f}")
+
+    def refresh_preview_cache_status(self):
+        try:
+            size = preview_cache_size(extra_dirs=(THUMB_CACHE,))
+        except OSError as error:
+            self.preview_cache_status.set_text(
+                tr("No se pudo leer el tamaño de la caché: {error}", error=error)
+            )
+            return
+        state = (
+            tr("activada")
+            if self.preferences.data["preview_cache"]
+            else tr("desactivada")
+        )
+        self.preview_cache_status.set_text(
+            tr("{size} · {state}", size=self.format_cache_size(size), state=state)
+        )
+
+    def schedule_preview_cache_status(self):
+        if self.preview_cache_status_source is None:
+            self.preview_cache_status_source = self.GLib.timeout_add(
+                300, self.refresh_preview_cache_status_deferred
+            )
+
+    def refresh_preview_cache_status_deferred(self):
+        self.preview_cache_status_source = None
+        self.refresh_preview_cache_status()
+        return False
+
+    def on_preview_cache_changed(self, switch, _param):
+        self.preferences.data["preview_cache"] = switch.get_active()
+        self.preferences.save()
+        self.refresh_preview_cache_status()
+
+    def on_clear_preview_cache_clicked(self, *_args):
+        dialog = self.Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=True,
+            message_type=self.Gtk.MessageType.QUESTION,
+            buttons=self.Gtk.ButtonsType.OK_CANCEL,
+            text=tr("¿Borrar la caché de vistas previas?"),
+        )
+        dialog.format_secondary_text(
+            tr("Se borrarán las miniaturas guardadas, pero no los videos descargados.")
+        )
+        accepted = dialog.run() == self.Gtk.ResponseType.OK
+        dialog.destroy()
+        if not accepted:
+            return
+        try:
+            clear_preview_cache(extra_dirs=(THUMB_CACHE,))
+        except OSError as error:
+            self.preview_cache_status.set_text(
+                tr("No se pudo borrar la caché: {error}", error=error)
+            )
+            return
+        self.refresh_preview_cache_status()
+
     def on_restore_switch_changed(self, switch, _param):
         self.preferences.data["restore_last"] = switch.get_active()
         self.preferences.save()
@@ -3973,7 +5515,9 @@ class WallpaperApp:
             for name in ("pause", "stop"):
                 self.tray_items[name].set_sensitive(running)
         self.stop_button.set_sensitive(running)
-        self.apply_button.set_label(tr("Cambiar fondo") if running else tr("Aplicar fondo"))
+        self.apply_button.set_tooltip_text(
+            tr("Cambiar fondo") if running else tr("Aplicar fondo")
+        )
 
     def on_close(self, *_args):
         # With an active wallpaper the program keeps running in the background.

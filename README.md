@@ -35,15 +35,10 @@ Short clips recorded on the real desktop (no audio, some sped up).
 
 ![Downloading a wallpaper](docs/videos/descargar.gif)
 
-**Workshop: direct download**: Searching the Wallpaper Engine Workshop and downloading an item straight from Xalive with steamcmd (sped up).
+**Steam Workshop**: Sign in with Steam's QR code, browse native video wallpaper
+cards, and subscribe; Steam downloads subscribed wallpapers through Wallpaper Engine.
 
-![Workshop: direct download](docs/videos/workshop-descarga-directa.gif)
-
-**Workshop: subscribe in Steam**: Opening an item in the Steam client, subscribing, and seeing it appear in the Subscribed tab (sped up).
-
-![Workshop: subscribe in Steam](docs/videos/workshop-suscribir-en-steam.gif)
-
-**Settings**: Playback, desktop icons and their size, language, Steam account and folders, per-monitor videos and pause exceptions (sped up).
+**Settings**: Playback, desktop icons and their size, language, Steam library folders, per-monitor videos and pause exceptions (sped up).
 
 ![Settings](docs/videos/ajustes.gif)
 
@@ -79,8 +74,8 @@ frame rate. Changing it restarts the running wallpaper so it takes effect at onc
 
 ## Favorites and volume
 
-In the Library and Workshop tabs every wallpaper has a star: click it to mark a
-favorite, and use the **★ Favorites** button of each tab to show only those. In Settings → Playback the
+In the Library and Workshop sections every wallpaper has a star: click it to mark a
+favorite, and use the **★ Favorites** button of each section to show only those. In Settings → Playback the
 **Volume** slider changes the sound of the running wallpaper immediately (audio
 still has to be enabled, and only the first monitor plays sound).
 
@@ -153,7 +148,7 @@ result may vary there. Wayland is not supported.
 
 | | Xalive Wallpaper | [Hidamari](https://github.com/jeffshee/hidamari) | [Komorebi](https://github.com/cheesecakeufo/komorebi) |
 |---|---|---|---|
-| Packaging | `.deb` and Arch packages (~40 KB) or a plain script, no Flatpak | Flatpak (Flathub), unofficial AUR | `.deb` installer |
+| Packaging | `.deb`, Arch package, AppImage or a plain script, no Flatpak | Flatpak (Flathub), unofficial AUR | `.deb` installer |
 | Display server | X11 only | X11 and GNOME Wayland | X11 |
 | Desktops tested | XFCE (Linux Mint) | several, GNOME focused | several |
 | Video backend | mpv | VLC or mpv | GStreamer |
@@ -181,12 +176,18 @@ Download the package for your distribution from the
 [Releases](https://github.com/Israjdk/xalive-wallpaper/releases) page:
 
 ```sh
-sudo apt install ./xalive_1.0.0_all.deb          # Debian, Ubuntu, Linux Mint
-sudo pacman -U xalive-1.0.0-1-any.pkg.tar.zst    # Arch
+sudo apt install ./xalive_1.2.0_all.deb                       # Debian, Ubuntu, Linux Mint
+sudo pacman -U xalive-1.2.0-1-any.pkg.tar.zst                 # Arch
+chmod +x xalive-1.2.0-x86_64.AppImage && ./xalive-1.2.0-x86_64.AppImage
 ```
 
-Dependencies are installed automatically. Or run `./install.sh` from a clone
-(per user, no root). Packages are built with `packaging/build.sh <version>`.
+The `.deb` and Arch packages install their dependencies automatically. The
+AppImage bundles the application runtime, including GTK, WebKitGTK, Python and
+mpv; it still needs an X11 desktop session, compatible host graphics drivers,
+and Steam separately for Workshop downloads. Or run `./install.sh` from a clone
+(per user, no root). The `.deb` and Arch packages are built with
+`packaging/build.sh <version>`; `packaging/build-appimage.sh <version>` builds
+the AppImage when `appimage-builder` is installed.
 
 ## Requirements
 
@@ -258,8 +259,16 @@ without you clicking are stopped. The catalog code lives in `xalive_sources.py`
 (keep it next to `xalive.py`); sites may change their HTML, which would
 require updating it. MyLiveWallpapers sits behind an anti-bot check, so it is
 browser-only. Respect each site's terms and the wallpapers' licenses.
-The **Library** tab lets you pick a folder of videos and shows a thumbnail of
-each one (cached in `~/.cache/xalive/thumbs`); click one to select it.
+The **Library** section lets you pick a folder of videos and shows a thumbnail of
+each one (cached in `~/.cache/xalive/thumbs`). Search by filename, select a card,
+then use the previous/next controls in the left panel to switch and apply
+wallpapers from the current Library or Workshop collection. The panel also
+shows a small animated preview of the selected wallpaper; navigation remains
+below it in the sidebar. Workshop search uses compact cards in a scrollable,
+multi-column grid.
+The main window uses the desktop's maximize/restore controls and has a
+fullscreen button; **F11** toggles fullscreen and **Escape** leaves fullscreen.
+Workshop navigation preserves the maximized or fullscreen state.
 The **Pause with maximized or fullscreen windows** switch (on by default)
 pauses the video, using mpv's IPC, while a maximized or fullscreen window is
 visible on the current workspace; floating windows leave it playing.
@@ -275,12 +284,13 @@ old `livewallpaper` folder are copied on first run).
 The wallpaper adapts on its own to each monitor: if the screen resolution
 changes or a monitor is plugged in or removed, the video and icon layer are
 rebuilt to match. Mirrored monitors share a single player. The **Monitores**
-section of the Settings tab lists every connected monitor with its available
+section of the Settings tab lists active monitors with their available
 resolutions (`xrandr` modes) and a video picker, so each monitor can play its
 own wallpaper (monitors without one use the main video; mirrored monitors
 share one player, and only the first player has sound). Choosing a resolution applies it with a
 10-second confirmation that reverts automatically, and is restored on the next start.
-"Automática" leaves the resolution to the system. A lower resolution also
+"Automática" leaves the resolution to the system. Inactive outputs are never
+enabled automatically or used to create wallpaper windows. A lower resolution also
 reduces GPU load.
 
 The command-line mode is still available by passing a video path:
@@ -303,9 +313,9 @@ than the `.desktop` filename. Names are shown in full, wrapped across lines.
 Icons are arranged in a grid sized to the selected icon and snap to free cells when dragged. Their positions are saved between runs.
 The
 transparent icon layer is stacked above the video and below normal application
-windows. The video itself sits above XFCE's static background. Both are
-non-focusable, sticky X11 normal windows, explicitly stacked above XFCE's
-opaque desktop window.
+windows. The video itself is an X11 desktop-type window, stacked above XFCE's
+static background and below regular application windows; it does not behave as
+a dock or change the display layout.
 Stop it normally with `Ctrl+C` or a session signal so the original XFCE icon
 setting is restored; a forced kill (`SIGKILL`) cannot run cleanup.
 
@@ -333,26 +343,39 @@ libraries listed in Steam's `libraryfolders.vdf`, and in Settings → Steam you
 can also add or remove folders by hand (a Steam library, its `steamapps` folder
 or the `workshop/content/431960` folder itself).
 
-The **Search** sub-tab browses the Workshop (video items only; adult-tagged items
-are shown by default and can be hidden with the *Adult content* checkbox). It uses Steam's official Web API, so it
-needs a free API key from <https://steamcommunity.com/dev/apikey>, which you
-paste once; it is stored only in `~/.config/xalive/settings.json` (mode 600).
-**Open in Steam** launches the item page in your Steam client (native, or the
-Flatpak one if that is what you have) through `steam://` links, and falls back
-to your browser if Steam is not found; subscribe there and press Refresh in the
-*Subscribed* sub-tab.
+The **Explore** sub-tab shows no wallpapers until you sign in with Steam's QR
+code. The login dialog offers QR sign-in only; Xalive never asks for or reads
+your password. After login, Xalive displays native Workshop cards instead of
+embedding Steam's full browsing website. Steam's web session cookies are kept
+in a private SQLite store under `~/.local/share/xalive/steam-web`; the
+temporary session identifier is saved there with private file permissions and
+restored automatically while the session remains valid, so you do not need to
+scan the QR code every time. Use
+**Subscribe** on a card to subscribe through Steam. After a successful
+subscription, Xalive asks Steam to launch Wallpaper Engine to process it; Steam
+controls when the download starts. Xalive watches the
+Steam Workshop folder and adds downloaded video wallpapers to **Subscribed**
+automatically. Subscribed cards show a short looping preview generated from
+each installed video. If Wallpaper Engine is not installed, use the install
+button in the Workshop panel first. WebKitGTK is required for the QR login
+dialog (see the WebKitGTK package above).
 
-**Direct download (optional).** Enter your Steam username in Settings → Steam
-and each result gets a **Download** button. Xalive fetches Valve's official
-`steamcmd` into `~/.local/share/xalive/steamcmd` (no root needed) and downloads
-the item to `~/.local/share/xalive/steam-content`, where the *Subscribed* tab
-picks it up. Your account must own Wallpaper Engine. Only the username is
-stored; the password (and Steam Guard code) is requested in a dialog and sent
-straight to steamcmd's own prompt, never written to disk or to a command line.
-steamcmd keeps its own login token, so later downloads usually don't ask again.
-Xalive never uploads or shares any credentials. Items it downloaded can be removed
-with **Delete** in the *Subscribed* sub-tab, as can items from your Steam libraries (if you are still subscribed, Steam may download them again; it refuses wallpapers currently in
-use).
+The Workshop Explore page uses a compact multi-column gallery with a details
+panel for the selected item, including its description, tags, and available
+subscription statistics. Grid cards play Steam-provided animated previews when available, and the
+selected item's details panel shows its preview as well. Static covers remain
+static, and unavailable previews are identified rather than left as unexplained
+black cards. Animations pause when their widgets are not visible. In Settings → Cache, you can
+disable thumbnail caching, check its size, or clear it. This cache stores cover
+images and generated thumbnails, not full wallpaper videos.
+The **Workshop** entry in the left navigation opens a compact dropdown below it
+for **Subscribed** and **Explore**, keeping those controls out of the page header.
+Explore uses compact square cards with centered 4:3 previews.
+
+Items in Steam libraries can be removed with **Delete** in the **Subscribed**
+sub-tab. If you remain subscribed, Steam may download an item again; wallpapers
+currently in use cannot be deleted. Older SteamCMD password/session files from
+previous Xalive versions are no longer used and are left untouched.
 These files belong to their
 authors, so use them only on your own computer.
 

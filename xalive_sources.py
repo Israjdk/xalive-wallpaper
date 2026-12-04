@@ -12,6 +12,7 @@ from pathlib import Path
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) Xalive/1.0"
 VIDEO_TYPES = ("video/", "application/octet-stream", "binary/octet-stream")
+PREVIEW_MAX_BYTES = 8 * 1024 * 1024
 
 
 @dataclass
@@ -32,6 +33,15 @@ def fetch(url, timeout=20):
 def fetch_text(url, timeout=20):
     data, final_url = fetch(url, timeout)
     return data.decode("utf-8", "replace"), final_url
+
+
+def fetch_preview(url, timeout=20):
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        data = response.read(PREVIEW_MAX_BYTES + 1)
+    if len(data) > PREVIEW_MAX_BYTES:
+        raise ValueError("Wallpaper preview is too large")
+    return data
 
 
 class MoeWalls:

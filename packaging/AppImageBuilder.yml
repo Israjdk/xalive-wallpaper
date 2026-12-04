@@ -1,0 +1,51 @@
+version: 1
+
+AppImage:
+  arch: x86_64
+  file_name: xalive-{{APP_VERSION}}-x86_64.AppImage
+
+AppDir:
+  path: ./AppDir
+  app_info:
+    id: xalive
+    name: Xalive Wallpaper
+    icon: xalive
+    version: {{APP_VERSION}}
+    exec: usr/bin/python3
+    exec_args: '${APPDIR}/usr/lib/xalive/xalive.py $@'
+
+  apt:
+    arch: amd64
+    sources:
+      - sourceline: 'deb [arch=amd64] https://archive.ubuntu.com/ubuntu/ jammy main restricted universe multiverse'
+        key_url: 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x871920D1991BC93C'
+      - sourceline: 'deb [arch=amd64] https://archive.ubuntu.com/ubuntu/ jammy-updates main restricted universe multiverse'
+        key_url: 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x871920D1991BC93C'
+      - sourceline: 'deb [arch=amd64] https://security.ubuntu.com/ubuntu/ jammy-security main restricted universe multiverse'
+        key_url: 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x871920D1991BC93C'
+    include:
+      - python3
+      - python3-gi
+      - gir1.2-gtk-3.0
+      - gir1.2-webkit2-4.0
+      - gir1.2-ayatanaappindicator3-0.1
+      - mpv
+      - wmctrl
+      - x11-xserver-utils
+      - xfconf
+
+  files:
+    exclude:
+      - usr/share/doc/*
+      - usr/share/man/*
+      - usr/share/lintian/*
+
+  runtime:
+    env:
+      PYTHONHOME: '${APPDIR}/usr'
+      PYTHONPATH: '${APPDIR}/usr/lib/python3/dist-packages:${APPDIR}/usr/lib/xalive'
+      GI_TYPELIB_PATH: '${APPDIR}/usr/lib/x86_64-linux-gnu/girepository-1.0'
+      GTK_DATA_PREFIX: '${APPDIR}/usr'
+      GTK_EXE_PREFIX: '${APPDIR}/usr'
+      GSETTINGS_SCHEMA_DIR: '${APPDIR}/usr/share/glib-2.0/schemas'
+      GDK_PIXBUF_MODULE_FILE: '${APPDIR}/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders.cache'
