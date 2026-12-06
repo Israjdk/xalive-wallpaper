@@ -67,7 +67,7 @@ class MainWindow:
     def _init_ui(self):
         self.window = Gtk.Window(title='Xalive Wallpaper')
         self.window.set_icon_name('video-display')
-        self.window.set_default_size(1080, 680)
+        self.window.set_default_size(1080, 640)
         self.window.set_resizable(True)
         self.window.set_position(Gtk.WindowPosition.CENTER)
         self.window.get_style_context().add_class('xalive-window')

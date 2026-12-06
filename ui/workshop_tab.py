@@ -277,10 +277,6 @@ class WorkshopTab:
         self.steam_detail_back_button.set_halign(Gtk.Align.START)
         self.steam_detail_back_button.connect('clicked', self.on_steam_detail_back_clicked)
         self.steam_details_box.pack_start(self.steam_detail_back_button, False, False, 0)
-        self.steam_detail_preview = self.create_preview_area(160, 120)
-        self.steam_detail_preview.set_hexpand(False)
-        self.steam_detail_preview.set_halign(Gtk.Align.CENTER)
-        self.steam_details_box.pack_start(self.steam_detail_preview, False, False, 0)
         self.steam_detail_title = Gtk.Label(xalign=0)
         self.steam_detail_title.set_line_wrap(True)
         self.steam_detail_title.set_max_width_chars(24)
@@ -289,6 +285,16 @@ class WorkshopTab:
         self.steam_detail_type = Gtk.Label(xalign=0)
         self.steam_detail_type.get_style_context().add_class('dim-label')
         self.steam_details_box.pack_start(self.steam_detail_type, False, False, 0)
+        self.steam_detail_subscribe_button = Gtk.Button(label=tr('Suscribirse'))
+        self.steam_detail_subscribe_button.get_style_context().add_class('suggested-action')
+        self.steam_detail_subscribe_button.connect(
+            'clicked', self.on_steam_detail_subscribe_clicked
+        )
+        self.steam_details_box.pack_start(self.steam_detail_subscribe_button, True, False, 0)
+        self.steam_detail_preview = self.create_preview_area(160, 120)
+        self.steam_detail_preview.set_hexpand(False)
+        self.steam_detail_preview.set_halign(Gtk.Align.CENTER)
+        self.steam_details_box.pack_start(self.steam_detail_preview, False, False, 0)
         self.steam_detail_description = Gtk.Label(xalign=0)
         self.steam_detail_description.set_line_wrap(True)
         self.steam_detail_description.set_max_width_chars(56)
@@ -300,11 +306,6 @@ class WorkshopTab:
         self.steam_detail_tags.set_line_wrap(True)
         self.steam_detail_tags.set_max_width_chars(56)
         self.steam_details_box.pack_start(self.steam_detail_tags, False, False, 0)
-        self.steam_detail_subscribe_button = Gtk.Button(label=tr('Suscribirse'))
-        self.steam_detail_subscribe_button.connect(
-            'clicked', self.on_steam_detail_subscribe_clicked
-        )
-        self.steam_details_box.pack_start(self.steam_detail_subscribe_button, False, False, 0)
 
         # Wrap the details panel in a scrolled window so the subscribe button is
         # always reachable, and pack the browse stack into the page.
