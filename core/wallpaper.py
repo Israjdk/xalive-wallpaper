@@ -1,5 +1,7 @@
 """Wallpaper controller - core logic for managing video wallpaper."""
 
+import os
+import shutil
 import tempfile
 import time
 from collections.abc import Callable
@@ -7,7 +9,7 @@ from pathlib import Path
 
 from .exceptions import XaliveError
 from .mpv import MpvManager
-from .preferences import WallpaperPreferences
+from .preferences import ICON_SIZE_MAX, ICON_SIZE_MIN, WallpaperPreferences
 from .x11 import XProps
 
 FADE_SECONDS = 0.7
@@ -467,6 +469,60 @@ class WallpaperController:
             self.set_paused(paused)
         else:
             self._check_activity()
+
+    def set_pause_on_activity(self, enabled: bool):
+        self.pause_on_activity = enabled
+        if not enabled:
+            self.set_paused(self.manual_paused)
+
+    def set_icon_size(self, size: int):
+        self.icon_size = max(ICON_SIZE_MIN, min(int(size), ICON_SIZE_MAX))
+        if self.icon_layer is not None:
+            self.icon_layer.set_icon_size(self.icon_size)
+
+    def set_show_icons(self, enabled: bool):
+        # The icon layer is created/destroyed on start(); re-apply to reflect the change.
+        if self.running and self.last_start is not None:
+            video, fit, audio, preferences = self.last_start
+            self.start(video, fit, audio, self.icon_size, preferences)
+
+    def set_per_desktop(self, enabled: bool):
+        self.watch_desktops = enabled
+        if enabled:
+            self.current_desktop_index = self.current_desktop()
+
+    def desktop_names(self) -> list[str]:
+        if self.current_desktop() is None:
+            return []
+        props = self.x11
+        if props is None:
+            return []
+        count = props.get(props.root, '_NET_NUMBER_OF_DESKTOPS')
+        names = props.get(props.root, '_NET_DESKTOP_NAMES', 'text')
+        return [
+            names[n] if n < len(names) and names[n] else '' for n in range(count[0] if count else 0)
+        ]
+
+    @staticmethod
+    def _preview_cache_dir() -> Path:
+        return Path(os.environ.get('XDG_CACHE_HOME', Path.home() / '.cache')) / 'xalive' / 'previews'
+
+    @staticmethod
+    def preview_cache_size() -> int:
+        cache_dir = WallpaperController._preview_cache_dir()
+        if not cache_dir.is_dir():
+            return 0
+        return sum(
+            entry.stat().st_size
+            for entry in cache_dir.iterdir()
+            if entry.is_file() and not entry.is_symlink()
+        )
+
+    @staticmethod
+    def clear_preview_cache() -> None:
+        cache_dir = WallpaperController._preview_cache_dir()
+        if cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
 
     def pause_all(self):
         self.mpv_manager.pause_all()

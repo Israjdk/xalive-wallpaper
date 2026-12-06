@@ -98,7 +98,7 @@ class WallpaperPreferences:
             if key not in saved:
                 continue
             value = saved[key]
-            if isinstance(validator, tuple) and len(validator) == 3:
+            if isinstance(validator, tuple) and len(validator) == 3 and isinstance(validator[0], type):
                 # (type, min, max)
                 if isinstance(value, validator[0]) and validator[1] <= value <= validator[2]:
                     self.data[key] = value

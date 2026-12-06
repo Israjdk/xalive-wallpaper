@@ -755,7 +755,7 @@ class BrowserTab:
         scaled = area.preview_scaled_pixbuf
         x = (allocation.width - scaled.get_width()) / 2
         y = (allocation.height - scaled.get_height()) / 2
-        self.Gdk.cairo_set_source_pixbuf(context, scaled, x, y)
+        Gdk.cairo_set_source_pixbuf(context, scaled, x, y)
         context.paint()
         return False
 
