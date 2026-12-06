@@ -35,7 +35,7 @@ dev = [
 ]
 
 [project.scripts]
-xalive = "xalive:main"
+xalive = "xalive_new:main"
 
 [tool.ruff]
 line-length = 100
@@ -94,8 +94,8 @@ source = ["."]
 omit = ["tests/*", "packaging/*", "docs/*", "*.pyc"]
 
 [tool.setuptools]
-py-modules = ["xalive", "xalive_sources", "xalive_i18n", "xalive_workshop", "xalive_x11"]
+py-modules = ["xalive", "xalive_new", "xalive_sources", "xalive_i18n", "xalive_workshop", "xalive_x11"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core*", "sources*"]
+include = ["core*", "sources*", "ui*", "system*"]

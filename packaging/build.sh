@@ -13,15 +13,15 @@ mkdir -p "$DIST"
 stage() {
     dest="$1"
     mkdir -p "$dest/usr/lib/xalive" "$dest/usr/bin" "$dest/usr/share/applications" "$dest/usr/share/doc/xalive"
-    cp "$ROOT"/xalive.py "$ROOT"/xalive_sources.py "$ROOT"/xalive_i18n.py \
+    cp "$ROOT"/xalive.py "$ROOT"/xalive_new.py "$ROOT"/xalive_sources.py "$ROOT"/xalive_i18n.py \
         "$ROOT"/xalive_x11.py "$ROOT"/xalive_workshop.py "$dest/usr/lib/xalive/"
-    cp -R "$ROOT/core" "$ROOT/sources" "$dest/usr/lib/xalive/"
+    cp -R "$ROOT/core" "$ROOT/sources" "$ROOT/ui" "$ROOT/system" "$dest/usr/lib/xalive/"
     find "$dest/usr/lib/xalive" -type d -name __pycache__ -prune -exec rm -rf {} +
     find "$dest/usr/lib/xalive" -type f -name '*.pyc' -delete
     cp "$ROOT/LICENSE" "$dest/usr/share/doc/xalive/copyright"
     cat > "$dest/usr/bin/xalive" <<'EOF'
 #!/bin/sh
-exec python3 /usr/lib/xalive/xalive.py "$@"
+exec python3 /usr/lib/xalive/xalive_new.py "$@"
 EOF
     chmod 755 "$dest/usr/bin/xalive"
     cat > "$dest/usr/share/applications/xalive.desktop" <<'EOF'

@@ -33,14 +33,14 @@ if [ -n "$missing" ]; then
 fi
 
 mkdir -p "$APP_DIR" "$(dirname "$BIN")" "$(dirname "$MENU")"
-cp "$SRC/xalive.py" "$SRC/xalive_sources.py" "$SRC/xalive_i18n.py" "$SRC/xalive_x11.py" "$SRC/xalive_workshop.py" "$APP_DIR/"
-cp -R "$SRC/core" "$SRC/sources" "$APP_DIR/"
+cp "$SRC/xalive.py" "$SRC/xalive_new.py" "$SRC/xalive_sources.py" "$SRC/xalive_i18n.py" "$SRC/xalive_x11.py" "$SRC/xalive_workshop.py" "$APP_DIR/"
+cp -R "$SRC/core" "$SRC/sources" "$SRC/ui" "$SRC/system" "$APP_DIR/"
 find "$APP_DIR" -type d -name __pycache__ -prune -exec rm -rf {} +
 find "$APP_DIR" -type f -name '*.pyc' -delete
 
 cat > "$BIN" <<EOF
 #!/bin/sh
-exec python3 "$APP_DIR/xalive.py" "\$@"
+exec python3 "$APP_DIR/xalive_new.py" "\$@"
 EOF
 chmod +x "$BIN"
 

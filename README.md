@@ -11,10 +11,11 @@ translated into Spanish and English.
 > **Note:** this project was made with AI assistance (GitHub Copilot). It
 > started as a personal experiment: I didn't want to use Hidamari or other
 > existing programs, so I asked an AI to build one. It is provided as-is and may
-> contain bugs. If you find one, feel free to fix it: the application is split
-> into a modular UI (`ui/`), the runtime logic (`core/`), and wallpaper sources
-> (`sources/`), plus a monolithic `xalive.py` entry point. Pull requests are
-> welcome.
+> contain bugs. If you find one, feel free to fix it: the application uses a
+> modular interface (`ui/`), runtime logic (`core/`), wallpaper sources
+> (`sources/`) and system integration (`system/`), with `xalive_new.py` as the
+> entry point. The monolithic `xalive.py` remains as a fallback. Pull requests
+> are welcome.
 
 ## Interface
 
