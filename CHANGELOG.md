@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.3.0 — 2026-12-06
+
+### Added
+
+- Wallpaper Engine Web/HTML wallpapers rendered with WebKitGTK, including
+  JavaScript animation, audio, and interactive page controls.
+- Workspace switching that preserves the web page instance. Leaving hides and
+  mutes the page; returning restores its media position and interactive state
+  when resume-on-desktop-switch is enabled.
+- Support for both WebKitGTK 4.1 and 4.0 in the web renderer.
+- Regression coverage for natural video loops and web wallpaper suspension,
+  resumption, and workspace monitoring.
+
+### Fixed
+
+- Muted full-screen background videos no longer restart several seconds before
+  their actual duration because of WebKitGTK/GStreamer native segment looping.
+  They now reach the real end-of-stream event before restarting.
+- Removed the artificial canvas crossfade between video loops. The wallpaper's
+  own final and initial frames are displayed without an added blend.
+- Returning to a workspace with no other active wallpaper no longer disables the
+  desktop watcher needed to restore the web wallpaper.
+- Explicitly stopping or quitting also cleans up web pages hidden on another
+  workspace.
+
+### Packaging and documentation
+
+- Debian, Arch, AppImage, wheel, and per-user installs include the `core/` and
+  `sources/` runtime modules required for web wallpapers.
+- Release CI runs the complete test suite and verifies that packaged artifacts
+  contain the web renderer and its dependencies.
+- Updated the feature comparison, Workshop support, workspace behavior,
+  requirements, and installation examples for 1.3.0.
+
 ## 1.2.0 — 2026-12-04
 
 ### Added

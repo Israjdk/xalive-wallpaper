@@ -3,7 +3,6 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -14,22 +13,20 @@ class FullscreenTests(unittest.TestCase):
     def make_app(self, state=0):
         app = object.__new__(xalive.WallpaperApp)
         app.Gdk = SimpleNamespace(
-            WindowState=SimpleNamespace(FULLSCREEN=1, MAXIMIZED=2),
-            KEY_F11=10,
-            KEY_Escape=11,
+            WindowState=SimpleNamespace(FULLSCREEN=1, MAXIMIZED=2), KEY_F11=10, KEY_Escape=11
         )
         app.window_state = state
         app.xwindow = SimpleNamespace(get_state=lambda: app.window_state)
         app.window = SimpleNamespace(
             get_window=lambda: app.xwindow,
-            fullscreen=lambda: setattr(app, "fullscreen_called", True),
-            unfullscreen=lambda: setattr(app, "unfullscreen_called", True),
-            maximize=lambda: setattr(app, "maximize_called", True),
-            unmaximize=lambda: setattr(app, "unmaximize_called", True),
+            fullscreen=lambda: setattr(app, 'fullscreen_called', True),
+            unfullscreen=lambda: setattr(app, 'unfullscreen_called', True),
+            maximize=lambda: setattr(app, 'maximize_called', True),
+            unmaximize=lambda: setattr(app, 'unmaximize_called', True),
         )
         app.GLib = SimpleNamespace(
             timeout_add=lambda delay, callback, *args: setattr(
-                app, "scheduled_restore", (delay, callback, args)
+                app, 'scheduled_restore', (delay, callback, args)
             )
         )
         return app
@@ -74,5 +71,5 @@ class FullscreenTests(unittest.TestCase):
         self.assertTrue(app.fullscreen_called)
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

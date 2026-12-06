@@ -1,15 +1,15 @@
 # Xalive Wallpaper
 
 A small, native Linux live-wallpaper app for X11 desktops such as XFCE.
-It uses GTK 3 to create windows stacked just above the desktop and embeds
-[mpv](https://mpv.io/) for video playback. It does not require Flatpak.
+It uses GTK 3 for the interface, [mpv](https://mpv.io/) for video wallpapers,
+and WebKitGTK for interactive HTML/Web wallpapers. It does not require Flatpak.
 
 > **Note:** this project was made with AI assistance (GitHub Copilot). It
 > started as a personal experiment: I didn't want to use Hidamari or other
 > existing programs, so I asked an AI to build one. It is provided as-is and may
-> contain bugs. If you find one, feel free to fix it: the whole app lives in
-> [`xalive.py`](xalive.py) (the wallpaper catalogs are in `xalive_sources.py`),
-> and pull requests are welcome.
+> contain bugs. If you find one, feel free to fix it: the main application lives
+> in [`xalive.py`](xalive.py), with web rendering in `core/` and additional
+> wallpaper sources in `sources/`. Pull requests are welcome.
 
 ## Demo
 
@@ -46,37 +46,26 @@ The desktop icons shown are sample launchers, not real ones. The wallpapers are
 third-party artwork used only to demonstrate the app; they are not included in
 this repository.
 
-## What's new in 1.2.0
+## What's new in 1.3.0
 
-### Added
+### HTML and interactive wallpapers
 
-- A native Steam Workshop gallery with QR sign-in, item details, one-click
-  subscription through Steam, and a remembered session while it remains valid.
-- Animated previews for Workshop items that provide them, previews generated
-  from installed subscribed videos, and a selected-item preview. Static and
-  unavailable previews are identified; off-screen previews pause to save work.
-- Cache controls, compact Workshop navigation, square gallery cards with 4:3
-  previews, and previous/next navigation in the wallpaper selection panel.
-- Fullscreen controls (**F11** to toggle, **Escape** to exit), preserving
-  maximized or fullscreen state while navigating the Workshop.
-- Safer multi-monitor handling, regression tests, an x86_64 AppImage, and
-  automated GitHub release builds for AppImage, Debian, and Arch.
+- Wallpaper Engine **Web/HTML** items can run alongside native video wallpapers,
+  including JavaScript, audio, and interactive controls.
+- Switching workspaces hides and mutes a web wallpaper instead of destroying it.
+  Returning restores the same page, media position, and interactive state when
+  **Continue playback on desktop switch** is enabled.
+- Background videos play their complete duration before looping, including WebM
+  files affected by WebKitGTK/GStreamer's premature native-loop seeks.
 
-### Changed
+### Release improvements
 
-- Workshop controls for **Subscribed** and **Explore** now open from a compact
-  dropdown in the left navigation instead of occupying the page header.
-- Wallpaper windows use X11 desktop-window stacking to stay behind regular
-  applications without acting as docks or changing the display layout.
+- WebKitGTK 4.1 and 4.0 are supported by the web renderer.
+- Debian, Arch, AppImage, and per-user installs include all runtime modules.
+- Release builds validate package contents and run the expanded regression suite.
 
-### Removed
-
-- The API-key setup and SteamCMD username/password/direct-download workflow.
-  Xalive now asks Steam to subscribe, and Steam with Wallpaper Engine handles
-  the download. Old SteamCMD session files are left untouched but are no longer
-  used.
-
-See [CHANGELOG.md](CHANGELOG.md) for the complete 1.2.0 release notes.
+See [CHANGELOG.md](CHANGELOG.md) for the complete release notes, including the
+Steam Workshop and preview improvements introduced in 1.2.0.
 
 ## Performance
 
@@ -125,6 +114,12 @@ Settings → Playback.
 
 Enable **Virtual desktops** in Settings: each workspace remembers the wallpaper
 you applied on it and switches automatically when you change workspace.
+With **Continue playback on desktop switch** enabled, native videos resume from
+their saved position and web wallpapers keep the same page instance, media
+position, and interactive state. While you are on another workspace, a hidden
+web wallpaper is muted and its media is paused. Disable the option to start each
+wallpaper from the beginning when you return.
+
 The same section lists every virtual desktop of your session with a **Choose**
 button: pick Library or Workshop, click a wallpaper, and you return to Settings
 with it assigned to that desktop. **Forget assignments** clears them.
@@ -185,7 +180,7 @@ managers, so the result may vary there. Wayland is not supported.
 | Display server | X11 only | X11 and GNOME Wayland | X11 |
 | Desktops tested | XFCE (Linux Mint) | several, GNOME focused | several |
 | Video backend | mpv | VLC or mpv | GStreamer |
-| Web page wallpapers | no | yes | no |
+| Web page wallpapers | yes: HTML, JavaScript, audio and interaction | yes | no |
 | Own desktop icons | yes, resizable, grid snapping (XFCE) | no | desktop widgets |
 | Per-monitor videos and resolution | yes | multi-monitor support | limited |
 | Pause when a window is maximized | yes | yes (X11) | no |
@@ -201,7 +196,7 @@ Xalive is a **hobby project, built with AI assistance and open source**. It
 exists because I wanted something native, without Flatpak, working on X11 with
 XFCE icons. It is open precisely so it can improve: if something needs fixing I
 will do it myself or with help, and contributions are welcome. If you need
-Wayland, web wallpapers or a more mature project, use Hidamari or the others.
+Wayland or a more mature project, use Hidamari or the others.
 
 ## Installation
 
@@ -209,9 +204,9 @@ Download the package for your distribution from the
 [Releases](https://github.com/Israjdk/xalive-wallpaper/releases) page:
 
 ```sh
-sudo apt install ./xalive_1.2.0_all.deb                       # Debian, Ubuntu, Linux Mint
-sudo pacman -U xalive-1.2.0-1-any.pkg.tar.zst                 # Arch
-chmod +x xalive-1.2.0-x86_64.AppImage && ./xalive-1.2.0-x86_64.AppImage
+sudo apt install ./xalive_1.3.0_all.deb                       # Debian, Ubuntu, Linux Mint
+sudo pacman -U xalive-1.3.0-1-any.pkg.tar.zst                 # Arch
+chmod +x xalive-1.3.0-x86_64.AppImage && ./xalive-1.3.0-x86_64.AppImage
 ```
 
 The `.deb` and Arch packages install their dependencies automatically. The
@@ -281,8 +276,8 @@ The **Download** tab has two views:
   a cancel button, and it then appears in the Library. MotionBGs and Internet
   Archive are fetched directly; MoeWalls only reveals its file link through its
   own download button, so a hidden, ad-blocked browser view presses it for you.
-- **Browser** embeds WebKitGTK (loaded on demand;
-  `sudo apt install gir1.2-webkit2-4.1`) with shortcuts to MoeWalls,
+- **Browser** embeds WebKitGTK (loaded on demand; install
+  `gir1.2-webkit2-4.1` or `gir1.2-webkit2-4.0`) with shortcuts to MoeWalls,
   MyLiveWallpapers, MotionBGs, Pixabay and Internet Archive, for anything the
   gallery does not cover.
 
@@ -362,14 +357,30 @@ python3 "/path/to/xalive.py" "/path/to/video.mp4"
 To stop an autostarted instance, end its `xalive.py` process from XFCE's
 session controls or a terminal.
 
-## Wallpaper Engine Workshop (video only)
+## HTML and interactive web wallpapers
 
-If you own Wallpaper Engine on Steam, video wallpapers you subscribed to in its
-Workshop show up in their own **Workshop** tab (separate from your Library
-folder and the downloader). Press Refresh there after subscribing to more. Xalive reads
+Installed Wallpaper Engine items whose project type is **Web** can be applied
+from **Workshop → Subscribed**. Xalive renders the HTML entry point with
+WebKitGTK, so JavaScript animations, audio, buttons, and other page interactions
+keep working. The appropriate GStreamer codecs must be installed for the media
+used by each wallpaper.
+
+Web wallpapers participate in workspace switching without being reloaded. While
+hidden on another workspace, the page is muted and WebKit pauses its media;
+returning shows the same page again. Video loops play the file's complete
+duration and restart directly, without an artificial canvas or crossfade.
+Wallpaper Engine **Scene** and application wallpapers still require the original
+engine and are not supported.
+
+## Wallpaper Engine Workshop (video and web)
+
+If you own Wallpaper Engine on Steam, supported video and web wallpapers you
+subscribed to in its Workshop show up in their own **Workshop** tab (separate
+from your Library folder and the downloader). Press Refresh there after
+subscribing to more. Xalive reads
 `steamapps/workshop/content/431960/*/project.json` from your Steam libraries
-(native and Flatpak Steam, plus any extra library on another disk) and lists only items whose type is `video`. Scene,
-web and application wallpapers are not supported.
+(native and Flatpak Steam, plus any extra library on another disk). Scene and
+application wallpapers are not supported.
 
 **Custom Steam folders.** If Steam lives on another disk, Xalive reads the
 libraries listed in Steam's `libraryfolders.vdf`, and in Settings → Steam you
@@ -387,9 +398,9 @@ scan the QR code every time. Use
 **Subscribe** on a card to subscribe through Steam. After a successful
 subscription, Xalive asks Steam to launch Wallpaper Engine to process it; Steam
 controls when the download starts. Xalive watches the
-Steam Workshop folder and adds downloaded video wallpapers to **Subscribed**
-automatically. Subscribed cards show a short looping preview generated from
-each installed video. If Wallpaper Engine is not installed, use the install
+Steam Workshop folder and adds newly downloaded supported wallpapers to
+**Subscribed** automatically. Video cards show a short looping preview generated
+from each installed video. If Wallpaper Engine is not installed, use the install
 button in the Workshop panel first. WebKitGTK is required for the QR login
 dialog (see the WebKitGTK package above).
 
@@ -421,14 +432,16 @@ can pick one in Settings → Language. The change applies after restarting the a
 ## Current scope
 
 - X11 only; Wayland is not supported yet.
-- Starts one mpv process per detected monitor.
+- Starts one mpv process per detected monitor for native videos; HTML wallpapers
+  use WebKitGTK and are currently applied per monitor area.
 - The replacement icon layer covers the X11 screen; icon positions snap to a
   size-dependent grid.
 - Window-minimize icons and removable-device icons are not included. Right-clicking
   the desktop offers a reduced menu: create folder/document, open terminal,
   display settings, desktop settings, refresh.
-- The graphical interface provides video selection, fit mode, audio, icon size,
-  and start/stop controls; it does not yet include a video preview or playlist.
+- The graphical interface provides wallpaper selection, fit mode, audio, icon
+  size, a selected-item preview, and start/stop controls; it does not include a
+  playback playlist.
 - Transparent icons require the XFCE compositor to be enabled.
 
 ## License

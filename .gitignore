@@ -1,5 +1,11 @@
 __pycache__/
 *.pyc
+*.egg-info/
+build/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+AppDir/
 *.mp4
 *.webm
 *.mkv

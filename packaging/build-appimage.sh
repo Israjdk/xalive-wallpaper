@@ -29,6 +29,9 @@ mkdir -p \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 cp "$ROOT"/xalive.py "$ROOT"/xalive_sources.py "$ROOT"/xalive_i18n.py \
     "$ROOT"/xalive_x11.py "$ROOT"/xalive_workshop.py "$APPDIR/usr/lib/xalive/"
+cp -R "$ROOT/core" "$ROOT/sources" "$APPDIR/usr/lib/xalive/"
+find "$APPDIR/usr/lib/xalive" -type d -name __pycache__ -prune -exec rm -rf {} +
+find "$APPDIR/usr/lib/xalive" -type f -name '*.pyc' -delete
 cp "$ROOT/LICENSE" "$APPDIR/usr/share/licenses/xalive/LICENSE"
 cp "$ROOT/packaging/xalive.svg" \
     "$APPDIR/usr/share/icons/hicolor/scalable/apps/xalive.svg"

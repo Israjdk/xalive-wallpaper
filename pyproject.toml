@@ -1,0 +1,101 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xalive-wallpaper"
+version = "1.3.0"
+description = "Animated video wallpaper for X11 (XFCE)"
+readme = "README.md"
+license = {text = "MIT"}
+authors = [{name = "Israjdk"}]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications :: GTK",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Desktop Environment",
+    "Topic :: Multimedia :: Video",
+]
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+    "pytest-xvfb>=1.4",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "types-setuptools",
+    "pre-commit>=3.6",
+]
+
+[project.scripts]
+xalive = "xalive:main"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "SIM", "T20", "PERF", "PTH", "ARG", "ERA"]
+ignore = ["S101", "PTH118", "ERA001", "ARG001", "ARG002"]
+per-file-ignores = { "tests/*" = ["S101", "D100", "D101", "D103", "ARG001", "ARG002"], "xalive_x11.py" = ["PTH123"], "xalive_i18n.py" = ["E501"], "core/i18n.py" = ["E501"] }
+
+[tool.ruff.format]
+quote-style = "single"
+skip-magic-trailing-comma = true
+
+[tool.mypy]
+python_version = "3.10"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_untyped_defs = false
+ignore_missing_imports = true
+show_error_codes = true
+pretty = true
+
+[[tool.mypy.overrides]]
+module = "gi.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "xalive"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "xalive_sources"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "xalive_workshop"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "xalive_x11"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "xalive_i18n"
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = "test_*.py"
+python_functions = "test_*"
+addopts = "-v --tb=short -x"
+
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "packaging/*", "docs/*", "*.pyc"]
+
+[tool.setuptools]
+py-modules = ["xalive", "xalive_sources", "xalive_i18n", "xalive_workshop", "xalive_x11"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["core*", "sources*"]

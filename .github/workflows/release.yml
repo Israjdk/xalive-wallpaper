@@ -20,7 +20,7 @@ jobs:
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             version="${GITHUB_REF_NAME#v}"
           else
-            version="1.2.0.dev${GITHUB_RUN_NUMBER}"
+            version="1.3.0.dev${GITHUB_RUN_NUMBER}"
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
@@ -38,7 +38,9 @@ jobs:
             patchelf \
             python3-gi \
             python3-pip \
+            python3-pytest \
             python3-setuptools \
+            python3-wheel \
             squashfs-tools \
             strace \
             wmctrl \
@@ -50,7 +52,10 @@ jobs:
             zsync
 
       - name: Run tests
-        run: xvfb-run -a python3 -m unittest discover -s tests
+        run: xvfb-run -a python3 -m pytest -q
+
+      - name: Build Python wheel
+        run: python3 -m pip wheel . --no-deps --no-build-isolation --wheel-dir dist
 
       - name: Build Debian and Arch packages
         run: packaging/build.sh "$VERSION"
@@ -69,9 +74,26 @@ jobs:
       - name: Validate release packages
         run: |
           dpkg-deb --info "dist/xalive_${VERSION}_all.deb"
-          tar --zstd -tf "dist/xalive-${VERSION}-1-any.pkg.tar.zst" >/dev/null
+          dpkg-deb --contents "dist/xalive_${VERSION}_all.deb" | grep -q 'usr/lib/xalive/core/webwallpaper.py'
+          dpkg-deb --contents "dist/xalive_${VERSION}_all.deb" | grep -q 'usr/lib/xalive/sources/base.py'
+          tar --zstd -tf "dist/xalive-${VERSION}-1-any.pkg.tar.zst" | grep -q 'usr/lib/xalive/core/webwallpaper.py'
+          tar --zstd -tf "dist/xalive-${VERSION}-1-any.pkg.tar.zst" | grep -q 'usr/lib/xalive/sources/base.py'
+          python3 - <<'PY'
+          import glob
+          import zipfile
+
+          wheel = glob.glob('dist/xalive_wallpaper-*.whl')[0]
+          with zipfile.ZipFile(wheel) as package:
+              names = set(package.namelist())
+          for required in ('xalive.py', 'core/webwallpaper.py', 'sources/base.py'):
+              assert required in names, f'{required} missing from {wheel}'
+          PY
           file "dist/xalive-${VERSION}-x86_64.AppImage"
           test -x "dist/xalive-${VERSION}-x86_64.AppImage"
+          "dist/xalive-${VERSION}-x86_64.AppImage" --appimage-extract >/dev/null
+          test -f squashfs-root/usr/lib/xalive/core/webwallpaper.py
+          test -f squashfs-root/usr/lib/xalive/sources/base.py
+          rm -rf squashfs-root
 
       - name: Upload build artifacts
         if: github.ref_type != 'tag'
