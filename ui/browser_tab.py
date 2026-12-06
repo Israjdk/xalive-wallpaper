@@ -62,10 +62,6 @@ class BrowserTab:
         self.gallery_seen = set()
         self.thumb_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
-    @property
-    def widget(self):
-        return self.widget
-
     def _build_widget(self):
         self.browser_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.browser_box.set_border_width(4)

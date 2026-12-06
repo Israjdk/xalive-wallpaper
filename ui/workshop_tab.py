@@ -51,10 +51,6 @@ class WorkshopTab:
         self.widget = self._build_widget()
         self.reload_workshop()
 
-    @property
-    def widget(self):
-        return self.widget
-
     def _build_widget(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_border_width(6)
@@ -476,7 +472,7 @@ class WorkshopTab:
     # ==================== Workshop logic ====================
 
     def connect_selection(self, callback):
-        self.on_library_selected = callback
+        self.on_library_selected_callback = callback
 
     def reload_workshop(self):
         self.refresh_wallpaper_engine_state()
@@ -658,6 +654,25 @@ class WorkshopTab:
             dialog.set_keep_above(True)
             dialog.run()
             dialog.destroy()
+
+    def on_install_wallpaper_engine(self, *_args):
+        import webbrowser
+
+        try:
+            subprocess.Popen(
+                ['steam', f'steam://install/{WALLPAPER_ENGINE_ID}'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            message = tr(
+                'Steam abrió la página de Wallpaper Engine. Instálalo y luego '
+                'suscríbete desde la Workshop.'
+            )
+        except (OSError, subprocess.SubprocessError):
+            webbrowser.open('https://store.steampowered.com/app/431960/Wallpaper_Engine/')
+            message = tr('Se abrió la página de Wallpaper Engine en el navegador.')
+        self.engine_notice.set_text(message)
 
     # ==================== Steam Workshop (online) ====================
 
@@ -1136,7 +1151,7 @@ class WorkshopTab:
                 if folder.resolve() not in video.parents or not video.is_file():
                     continue
                 title = project.get('title')
-                found.append((title if isinstance(title, str) and title else folder.name, video))
+                found.append((video, title if isinstance(title, str) and title else folder.name))
         return found
 
     def is_wallpaper_engine_installed(self):

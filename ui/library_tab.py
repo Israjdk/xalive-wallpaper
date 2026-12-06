@@ -25,10 +25,6 @@ class LibraryTab:
         self.widget = self._build_widget()
         self.reload_library()
 
-    @property
-    def widget(self):
-        return self.widget
-
     def _build_widget(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         box.set_border_width(6)
@@ -82,7 +78,7 @@ class LibraryTab:
         return self.widget
 
     def connect_selection(self, callback):
-        self.on_library_selected = callback
+        self.on_library_selected_callback = callback
 
     def choose_folder(self, _button):
         dialog = self.Gtk.FileChooserDialog(

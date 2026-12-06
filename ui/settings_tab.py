@@ -18,9 +18,6 @@ class SettingsTab:
 
         self.widget = self._build_widget()
 
-    def widget(self):
-        return self.widget
-
     def _build_widget(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
         box.set_border_width(10)

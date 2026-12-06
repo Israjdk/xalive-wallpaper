@@ -40,6 +40,7 @@ class MainWindow:
         self.display = display
         self.mpv_path = mpv_path
         self.background = background
+        self.video = None
 
         self.preferences = WallpaperPreferences()
         self.controller = WallpaperController(
@@ -603,6 +604,12 @@ class MainWindow:
         else:
             self.file_label.set_text(tr('Ning\u00fan video seleccionado'))
             self.file_label.set_tooltip_text(tr('Selecciona un archivo de video'))
+
+    def on_library_selected(self, card):
+        if card is None or not hasattr(card, 'video_path'):
+            return
+        self.video = Path(card.video_path)
+        self.update_selected_video()
 
     def update_running_state(self):
         running = self.controller.running
