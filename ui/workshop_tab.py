@@ -266,9 +266,17 @@ class WorkshopTab:
         self.steam_browse_stack.add_named(gallery, 'gallery')
 
         self.steam_details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.steam_details_box.set_size_request(176, -1)
+        self.steam_details_box.set_size_request(400, -1)
+        self.steam_details_box.set_hexpand(True)
         self.steam_details_box.set_border_width(6)
         self.steam_details_box.get_style_context().add_class('wallpaper-card')
+        self.steam_detail_back_button = Gtk.Button.new_from_icon_name(
+            'go-previous-symbolic', self.Gtk.IconSize.BUTTON
+        )
+        self.steam_detail_back_button.set_tooltip_text(tr('Volver a la galer\u00eda'))
+        self.steam_detail_back_button.set_halign(Gtk.Align.START)
+        self.steam_detail_back_button.connect('clicked', self.on_steam_detail_back_clicked)
+        self.steam_details_box.pack_start(self.steam_detail_back_button, False, False, 0)
         self.steam_detail_preview = self.create_preview_area(160, 120)
         self.steam_detail_preview.set_hexpand(False)
         self.steam_detail_preview.set_halign(Gtk.Align.CENTER)
@@ -283,19 +291,28 @@ class WorkshopTab:
         self.steam_details_box.pack_start(self.steam_detail_type, False, False, 0)
         self.steam_detail_description = Gtk.Label(xalign=0)
         self.steam_detail_description.set_line_wrap(True)
+        self.steam_detail_description.set_max_width_chars(56)
         self.steam_details_box.pack_start(self.steam_detail_description, False, False, 0)
         self.steam_detail_stats = Gtk.Label(xalign=0)
         self.steam_detail_stats.set_line_wrap(True)
         self.steam_details_box.pack_start(self.steam_detail_stats, False, False, 0)
         self.steam_detail_tags = Gtk.Label(xalign=0)
         self.steam_detail_tags.set_line_wrap(True)
+        self.steam_detail_tags.set_max_width_chars(56)
         self.steam_details_box.pack_start(self.steam_detail_tags, False, False, 0)
         self.steam_detail_subscribe_button = Gtk.Button(label=tr('Suscribirse'))
         self.steam_detail_subscribe_button.connect(
             'clicked', self.on_steam_detail_subscribe_clicked
         )
         self.steam_details_box.pack_start(self.steam_detail_subscribe_button, False, False, 0)
-        self.steam_browse_stack.add_named(self.steam_details_box, 'details')
+
+        # Wrap the details panel in a scrolled window so the subscribe button is
+        # always reachable, and pack the browse stack into the page.
+        details_scroll = Gtk.ScrolledWindow()
+        details_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        details_scroll.add(self.steam_details_box)
+        self.steam_browse_stack.add_named(details_scroll, 'details')
+        page.pack_start(self.steam_browse_stack, True, True, 0)
 
         self.workshop_stack.add_titled(page, 'browse', tr('Explorar'))
 
@@ -1016,6 +1033,7 @@ class WorkshopTab:
             if not has_session_id
             else ''
         )
+        self.steam_browse_stack.set_visible_child_name('details')
 
     def clear_steam_workshop_selection(self):
         self.selected_steam_item = None
@@ -1036,6 +1054,10 @@ class WorkshopTab:
     def on_steam_detail_subscribe_clicked(self, button):
         if self.selected_steam_item is not None:
             self.on_steam_subscribe_clicked(button, self.selected_steam_item)
+
+    def on_steam_detail_back_clicked(self, _button):
+        self.clear_steam_workshop_selection()
+        self.steam_browse_stack.set_visible_child_name('gallery')
 
     def on_card_subscribe(self, _button, item):
         self.on_steam_subscribe_clicked(_button, item)
