@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -10,7 +11,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from gi.repository import Gdk, Gtk, Pango, GLib
+from gi.repository import Gdk, Gio, Gtk, Pango, GLib
 
 from core.exceptions import WorkshopAuthenticationError
 from core.i18n import tr
@@ -388,11 +389,11 @@ class WorkshopTab:
         self.set_preview_animation(image, animation, animate)
 
     def decode_preview_pixbuf(self, data, width, height):
-        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        stream = Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
         return self.GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream, width, height, True, None)
 
     def decode_preview_animation(self, data):
-        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        stream = Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
         return self.GdkPixbuf.PixbufAnimation.new_from_stream(stream, None)
 
     def set_preview_animation(self, image, animation, animate=True):
@@ -675,6 +676,31 @@ class WorkshopTab:
         self.engine_notice.set_text(message)
 
     # ==================== Steam Workshop (online) ====================
+
+    def delete_downloaded(self, video):
+        folder = video.parent
+        content = folder.parent
+        if content.name != WALLPAPER_ENGINE_ID:
+            raise ValueError('not a Workshop item')
+        shutil.rmtree(folder)
+
+    def load_steam_detail_preview(self, item_id, data, generation):
+        self.steam_detail_preview_item_id = item_id
+
+        def decode():
+            try:
+                animation = self.decode_preview_animation(data)
+            except Exception:
+                return
+            self.GLib.idle_add(self._on_steam_detail_preview_decoded, item_id, generation, animation)
+
+        threading.Thread(target=decode, daemon=True).start()
+
+    def _on_steam_detail_preview_decoded(self, item_id, generation, animation):
+        if generation != self.steam_result_generation or item_id != self.steam_detail_preview_item_id:
+            return False
+        self.set_preview_animation(self.steam_detail_preview, animation)
+        return False
 
     @property
     def authenticated(self):

@@ -5,7 +5,7 @@ import hashlib
 import threading
 from pathlib import Path
 
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gdk, Gio, Gtk, Pango
 
 from core.i18n import tr
 
@@ -398,11 +398,11 @@ class LibraryTab:
         self.set_preview_animation(image, animation, animate)
 
     def decode_preview_pixbuf(self, data, width, height):
-        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        stream = Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
         return self.GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream, width, height, True, None)
 
     def decode_preview_animation(self, data):
-        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        stream = Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
         return self.GdkPixbuf.PixbufAnimation.new_from_stream(stream, None)
 
     def set_preview_animation(self, image, animation, animate=True):

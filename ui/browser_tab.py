@@ -178,6 +178,11 @@ class BrowserTab:
         if stack.get_visible_child_name() == 'browser' and not hasattr(self, 'webview'):
             self.create_webview()
 
+    def ensure_web(self):
+        if getattr(self, 'web_context', None) is not None:
+            return True
+        return self.create_webview()
+
     def create_webview(self):
         try:
             import gi
@@ -803,11 +808,11 @@ class BrowserTab:
         self.set_preview_animation(image, animation, animate)
 
     def decode_preview_pixbuf(self, data, width, height):
-        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        stream = Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
         return self.GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream, width, height, True, None)
 
     def decode_preview_animation(self, data):
-        stream = self.Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
+        stream = Gio.MemoryInputStream.new_from_bytes(self.GLib.Bytes.new(data))
         return self.GdkPixbuf.PixbufAnimation.new_from_stream(stream, None)
 
     def set_preview_animation(self, image, animation, animate=True):
