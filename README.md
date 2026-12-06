@@ -17,20 +17,6 @@ translated into Spanish and English.
 > entry point. The monolithic `xalive.py` remains as a fallback. Pull requests
 > are welcome.
 
-## Interface
-
-The new dark interface, with sidebar navigation and a wallpaper preview panel.
-
-| Library | Workshop |
-|---------|----------|
-| ![Library](docs/screenshots/library.png) | ![Workshop](docs/screenshots/workshop.png) |
-
-| Settings | Download |
-|----------|----------|
-| ![Settings](docs/screenshots/settings.png) | ![Download](docs/screenshots/download.png) |
-
-## In action
-
 Short clips recorded on the real desktop (no audio, some sped up). The
 wallpapers are third-party artwork used only to demonstrate the app; they are
 not included in this repository.
