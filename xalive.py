@@ -3782,6 +3782,12 @@ class WallpaperApp:
         self.steam_detail_type = Gtk.Label(xalign=0)
         self.steam_detail_type.get_style_context().add_class('dim-label')
         self.steam_details_box.pack_start(self.steam_detail_type, False, False, 0)
+        self.steam_detail_subscribe_button = Gtk.Button(label=tr('Suscribirse'))
+        self.steam_detail_subscribe_button.get_style_context().add_class('suggested-action')
+        self.steam_detail_subscribe_button.connect(
+            'clicked', self.on_steam_detail_subscribe_clicked
+        )
+        self.steam_details_box.pack_start(self.steam_detail_subscribe_button, True, False, 0)
         self.steam_detail_description = Gtk.Label(xalign=0)
         self.steam_detail_description.set_line_wrap(True)
         self.steam_detail_description.set_max_width_chars(24)
@@ -3793,12 +3799,6 @@ class WallpaperApp:
         self.steam_detail_tags.set_line_wrap(True)
         self.steam_detail_tags.get_style_context().add_class('dim-label')
         self.steam_details_box.pack_start(self.steam_detail_tags, False, False, 0)
-        self.steam_detail_subscribe_button = Gtk.Button(label=tr('Suscribirse'))
-        self.steam_detail_subscribe_button.get_style_context().add_class('suggested-action')
-        self.steam_detail_subscribe_button.connect(
-            'clicked', self.on_steam_detail_subscribe_clicked
-        )
-        self.steam_details_box.pack_end(self.steam_detail_subscribe_button, False, False, 0)
         gallery_split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         gallery_split.set_wide_handle(True)
         gallery_split.pack1(scroll, True, False)
