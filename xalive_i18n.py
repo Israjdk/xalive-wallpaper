@@ -250,6 +250,15 @@ EN = {
     '¿Mantener {mode} en {name}?': 'Keep {mode} on {name}?',
     'Si no confirmas, se revertirá en {seconds} s.': "If you don't confirm, it will revert in {seconds} s.",
     'No se pudo cambiar el inicio automático: {error}': 'Could not change autostart: {error}',
+    'Escenas (WebGL)': 'Scenes (WebGL)',
+    'Escena': 'Scene',
+    '{count} wallpapers de Wallpaper Engine (vídeo, web y escenas)': '{count} Wallpaper Engine wallpapers (video, web and scenes)',
+    'Escena activa: {name}': 'Scene active: {name}',
+    'linux-wallpaperengine terminó sin crear una ventana.': 'linux-wallpaperengine exited without creating a window.',
+    'linux-wallpaperengine se detuvo. Revisa la escena.': 'linux-wallpaperengine stopped. Check the scene.',
+    'La escena no apareció a tiempo. Revisa la escena o el renderizador.': 'The scene did not appear in time. Check the scene or the renderer.',
+    'Para reproducir escenas (.pkg) instala linux-wallpaperengine (ej. paru -S linux-wallpaperengine-git).': 'To play scenes (.pkg), install linux-wallpaperengine (e.g. paru -S linux-wallpaperengine-git).',
+    'Las escenas de Wallpaper Engine necesitan el motor original. Prueba un wallpaper de tipo Web (HTML).': 'Wallpaper Engine scenes need the original engine. Try a Web (HTML) wallpaper.',
 }
 
 

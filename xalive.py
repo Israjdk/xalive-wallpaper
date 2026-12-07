@@ -39,6 +39,9 @@ except ImportError:  # pragma: no cover - GTK ships with pycairo in practice
 
 FPS_LIMITS = (0, 60, 30, 24, 15)
 FADE_SECONDS = 1.0
+# linux-wallpaperengine loads shaders before mapping its window; poll briefly.
+SCENE_WINDOW_POLL_MS = 100
+SCENE_WINDOW_TIMEOUT = 30.0
 # Safety net: fade the transition overlay even if the page never reports ready.
 WEB_READY_TIMEOUT = 4.0
 # Let the screenshot overlay map and paint before the old wallpaper is removed,
@@ -451,6 +454,7 @@ def keep_layer_visible(Gdk, GLib, window, event):
 
 def detach_from_app(window):
     # Without a PID or client leader, Bamf (used by Plank) cannot file the layer under Xalive.
+    # Do not close the display here - it's GTK's shared connection.
     try:
         props = XProps()
         xid = window.get_window().get_xid()
@@ -464,6 +468,16 @@ def die_with_parent():
     # PR_SET_PDEATHSIG: the kernel stops mpv if Xalive dies without cleaning up (kill, crash).
     with contextlib.suppress(OSError):
         ctypes.CDLL('libc.so.6', use_errno=True).prctl(1, signal.SIGTERM)
+
+
+class ForeignLayerWindow:
+    """Gtk.Window-compatible adapter for an X11 window owned by another process."""
+
+    def __init__(self, window):
+        self.window = window
+
+    def get_window(self):
+        return self.window
 
 
 class XfceIconLayer:
@@ -1158,14 +1172,18 @@ class XfceIconLayer:
                 'width': allocation.width,
                 'height': allocation.height,
             }
+            # Grab the pointer so motion events continue even when mouse leaves the widget
+            widget.grab_add()
         return False
 
     def on_icon_motion(self, _widget, event, _path):
         if self.drag is None or not event.state & self.Gdk.ModifierType.BUTTON1_MASK:
             return False
+        gdk_window = self.window.get_window()
+        origin_x, origin_y = gdk_window.get_origin() if gdk_window is not None else (0, 0)
         x, y = self.snap_to_grid(
-            event.x_root - self.drag['offset_x'],
-            event.y_root - self.drag['offset_y'],
+            event.x_root - origin_x - self.drag['offset_x'],
+            event.y_root - origin_y - self.drag['offset_y'],
             self.drag['width'],
             self.drag['height'],
             exclude_path=self.drag['path'],
@@ -1183,6 +1201,10 @@ class XfceIconLayer:
             self.icon_positions[self.drag['path']] = [int(x), int(y)]
             if self.on_positions_changed is not None:
                 self.on_positions_changed()
+        # Release the pointer grab
+        if self.drag and self.drag.get('widget'):
+            with contextlib.suppress(Exception):
+                self.drag['widget'].grab_remove()
         self.drag = None
         self.apply_input_shape()
         return False
@@ -1222,13 +1244,20 @@ class XfceIconLayer:
         self.window.set_keep_below(True)
         self.window.set_resizable(False)
         self.window.connect('window-state-event', self.on_layer_state)
-        self.screen_width = screen.get_width()
-        self.screen_height = screen.get_height()
-        self.window.set_default_size(self.screen_width, self.screen_height)
-        # Dock windows ignore the panel, so the icon grid is offset by the panel by hand.
+        # A DOCK window ignores the panel struts, so start it at the workarea
+        # origin by hand. Size it to whatever is left of the screen: using the
+        # full screen height here made the layer overflow the bottom edge and
+        # cut off the clickable area of the lowest icons.
+        screen_width = screen.get_width()
+        screen_height = screen.get_height()
         monitor = screen.get_display().get_primary_monitor() or screen.get_display().get_monitor(0)
         work = monitor.get_workarea()
-        self.window.move(work.x, work.y)
+        origin_x = max(0, min(work.x, screen_width - 1))
+        origin_y = max(0, min(work.y, screen_height - 1))
+        self.screen_width = max(1, screen_width - origin_x)
+        self.screen_height = max(1, screen_height - origin_y)
+        self.window.set_default_size(self.screen_width, self.screen_height)
+        self.window.move(origin_x, origin_y)
         self.window.connect('delete-event', self.on_delete)
         self.window.add_events(self.Gdk.EventMask.BUTTON_PRESS_MASK)
         self.window.connect('button-press-event', self.on_background_button_press)
@@ -1246,7 +1275,6 @@ class XfceIconLayer:
         self.window.get_window().set_group(self.window.get_window())
         detach_from_app(self.window)
         self.window.show_all()
-        self.window.get_window().restack(self.wallpaper_windows[-1].get_window(), True)
         self.apply_input_shape()
         self.start_watching()
 
@@ -1449,11 +1477,12 @@ class WallpaperController:
             self.stop()
             raise
 
-    def create_icon_layer(self, preferences):
+    def create_icon_layer(self, preferences, layers=None, click_through=None):
         desktop_window = XfceIconLayer.find_xfdesktop_window(self.display, self.GdkX11)
         # A web wallpaper replaces the mpv windows, so the icon layer has to be
         # stacked over whichever layers are currently painting the background.
-        layers = [*self.windows, *getattr(self, 'web_windows', [])]
+        if layers is None:
+            layers = [*self.windows, *getattr(self, 'web_windows', [])]
         icon_layer = XfceIconLayer(
             self.Gtk,
             self.Gdk,
@@ -1477,7 +1506,9 @@ class WallpaperController:
             for window in self.windows:
                 window.get_window().restack(desktop_window, True)
             icon_layer.create_window()
-            icon_layer.set_click_through(bool(self.web_windows))
+            if click_through is None:
+                click_through = bool(self.web_windows)
+            icon_layer.set_click_through(click_through)
             self.icon_layer_error = None
         except (OSError, RuntimeError):
             if icon_layer.window is not None:
@@ -2049,19 +2080,37 @@ class WallpaperApp:
         if self.video is None and preferences.data['last_video']:
             last = Path(preferences.data['last_video'])
             self.video = last if last.is_file() else None
-        # 'video', 'web' or 'scene'. Web/Scene wallpapers need the WebKit renderer.
+        # 'video', 'web' or 'scene'. Web/Scene wallpapers need their own renderer.
         self.video_type = (
-            'web'
-            if self.video is not None and self.video.suffix.lower() in ('.html', '.htm')
-            else 'video'
+            self.wallpaper_kind(self.video) if self.video is not None else 'video'
         )
         self.web_wallpaper_manager = None
         self.web_wallpaper_running = False
         self.web_wallpaper_suspended = False
         self.web_wallpaper_path = None
         self.web_stack_timer_id = None
+        self.scene_processes = []
+        self.scene_wallpaper_running = False
+        self.scene_paused = False
+        self.scene_window_ids = []
+        self.scene_layer_windows = []
+        self.scene_icon_layer = None
+        self.scene_poll_timer_id = None
+        self.scene_finalize_timer_id = None
+        self.scene_poll_deadline = 0.0
+        self.scene_previous_active = 0
+        self.scene_x11 = None
+        self.scene_process_areas = {}
+        self.scene_window_areas = {}
+        self.scene_desktop_xid = 0
+        self.scene_geometry_deadline = 0.0
+        self.scene_geometry_timer_id = None
+        self.scene_last_stack_fix = 0.0
+        self.scene_desktop_timer_id = None
         self.web_desktop_timer_id = None
         self.icon_size = preferences.data['icon_size']
+        self._scene_thumb_lock = threading.Lock()
+        self._primary_output = None
         self.active_flow = None
         self.window = Gtk.Window(title='Xalive Wallpaper')
         self.window.set_icon_name('video-display')
@@ -2218,6 +2267,35 @@ class WallpaperApp:
                 border: 1px solid #28282e;
                 border-radius: 12px;
                 padding: 6px;
+            }
+            window.xalive-window .workshop-filter-panel {
+                background-color: #101012;
+                border: 1px solid #28282e;
+                border-radius: 12px;
+                padding: 8px;
+            }
+            window.xalive-window button.tag-toggle {
+                min-width: 24px;
+                min-height: 22px;
+                padding: 1px 6px;
+                font-size: 0.85em;
+            }
+            window.xalive-window button.tag-include.tag-active {
+                background-color: #2d6a4f;
+                border-color: #52b788;
+                color: #ffffff;
+            }
+            window.xalive-window button.tag-exclude.tag-active {
+                background-color: #7f1d1d;
+                border-color: #ef4444;
+                color: #ffffff;
+            }
+            window.xalive-window button.filter-chip {
+                padding: 2px 8px;
+                font-size: 0.85em;
+                border-radius: 10px;
+                background-color: #1f1f26;
+                border: 1px solid #3c3c4a;
             }
             window.xalive-window .workshop-webview-frame {
                 background-color: #101012;
@@ -3037,14 +3115,17 @@ class WallpaperApp:
         tags = item.get('tags', [])
         type_combo = getattr(self, 'workshop_type_combo', None)
         fallback_type = (type_combo.get_active_id() if type_combo is not None else None) or 'Video'
+        if fallback_type == 'All':
+            fallback_type = tr('Wallpaper')
         item_type = next(
-            (tag for tag in workshop.WORKSHOP_TYPES if tag in tags),
+            (tag for tag in workshop.WORKSHOP_TYPES if tag and tag != 'All' and tag in tags),
             fallback_type,
         )
         type_labels = {
             'Video': tr('Video'),
             'Web': tr('Web'),
             'Scene': tr('Scene'),
+            'Application': tr('Aplicación'),
         }
         self.steam_detail_type.set_text(type_labels.get(item_type, item_type))
         description = item.get('description')
@@ -3697,33 +3778,81 @@ class WallpaperApp:
         search_button.get_style_context().add_class('suggested-action')
         search_button.connect('clicked', lambda *_: self.load_steam_workshop())
         search_row.pack_start(search_button, False, False, 0)
+        self.workshop_filters_toggle = Gtk.ToggleButton(label=tr('Filtros Steam'))
+        self.workshop_filters_toggle.set_tooltip_text(
+            tr('Mostrar u ocultar filtros de Steam (resolución, categoría, género, etiquetas)')
+        )
+        self.workshop_filters_toggle.connect('toggled', self.on_workshop_filters_toggled)
+        search_row.pack_start(self.workshop_filters_toggle, False, False, 0)
+        self.workshop_clear_filters_button = Gtk.Button(label=tr('Limpiar'))
+        self.workshop_clear_filters_button.set_tooltip_text(tr('Restablecer todos los filtros'))
+        self.workshop_clear_filters_button.connect('clicked', self.on_workshop_clear_filters)
+        search_row.pack_start(self.workshop_clear_filters_button, False, False, 0)
         filters.pack_start(search_row, False, False, 0)
 
-        options_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        sort_label = Gtk.Label(label=tr('Ordenar por:'), xalign=0)
+        options_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sort_label = Gtk.Label(label=tr('Ordenar:'), xalign=0)
         options_row.pack_start(sort_label, False, False, 0)
         self.workshop_sort_combo = Gtk.ComboBoxText()
         self.workshop_sort_combo.append('trend', tr('Tendencias'))
         self.workshop_sort_combo.append('recent', tr('Más recientes'))
         self.workshop_sort_combo.append('popular', tr('Más suscritos'))
+        self.workshop_sort_combo.append('updated', tr('Última actualización'))
         self.workshop_sort_combo.set_active_id('trend')
-        self.workshop_sort_combo.connect('changed', lambda *_: self.load_steam_workshop())
+        self.workshop_sort_combo.connect('changed', self.on_workshop_sort_changed)
         options_row.pack_start(self.workshop_sort_combo, False, False, 0)
+
+        days_label = Gtk.Label(label=tr('Período:'), xalign=0)
+        days_label.set_margin_start(4)
+        options_row.pack_start(days_label, False, False, 0)
+        self.workshop_days_combo = Gtk.ComboBoxText()
+        self.workshop_days_combo.append('auto', tr('Auto (7d / Todo al buscar)'))
+        self.workshop_days_combo.append('-1', tr('Desde siempre'))
+        self.workshop_days_combo.append('1', tr('Hoy'))
+        self.workshop_days_combo.append('7', tr('7 días'))
+        self.workshop_days_combo.append('30', tr('30 días'))
+        self.workshop_days_combo.append('90', tr('3 meses'))
+        self.workshop_days_combo.append('180', tr('6 meses'))
+        self.workshop_days_combo.append('365', tr('1 año'))
+        self.workshop_days_combo.set_active_id('auto')
+        self.workshop_days_combo.set_tooltip_text(
+            tr('Rango de tiempo para Tendencias (Steam limita a 7 días si no se cambia)')
+        )
+        self.workshop_days_combo.connect('changed', lambda *_: self.load_steam_workshop())
+        options_row.pack_start(self.workshop_days_combo, False, False, 0)
+
         type_label = Gtk.Label(label=tr('Tipo:'), xalign=0)
-        type_label.set_margin_start(6)
+        type_label.set_margin_start(4)
         options_row.pack_start(type_label, False, False, 0)
         self.workshop_type_combo = Gtk.ComboBoxText()
+        self.workshop_type_combo.append('All', tr('Todos'))
         self.workshop_type_combo.append('Web', tr('Web (HTML/JS)'))
         self.workshop_type_combo.append('Video', tr('Vídeos'))
         self.workshop_type_combo.append('Scene', tr('Escenas (WebGL)'))
+        self.workshop_type_combo.append('Application', tr('Aplicación'))
         self.workshop_type_combo.set_active_id('Video')
-        self.workshop_type_combo.set_size_request(150, -1)
+        self.workshop_type_combo.set_size_request(135, -1)
         self.workshop_type_combo.set_hexpand(False)
         self.workshop_type_combo.set_tooltip_text(
             tr('Filtra la búsqueda por tipo de wallpaper')
         )
         self.workshop_type_combo.connect('changed', lambda *_: self.load_steam_workshop())
         options_row.pack_start(self.workshop_type_combo, False, False, 0)
+
+        age_label = Gtk.Label(label=tr('Edad:'), xalign=0)
+        age_label.set_margin_start(4)
+        options_row.pack_start(age_label, False, False, 0)
+        self.workshop_age_combo = Gtk.ComboBoxText()
+        self.workshop_age_combo.append('', tr('Todas'))
+        for rating in workshop.WORKSHOP_AGE_RATINGS:
+            self.workshop_age_combo.append(rating, rating)
+        self.workshop_age_combo.set_active_id('')
+        self.workshop_age_combo.set_tooltip_text(
+            tr('Clasificación por edad (Everyone, Questionable, Mature)')
+        )
+        self.workshop_age_combo.connect('changed', self.on_workshop_extra_filter_changed)
+        options_row.pack_start(self.workshop_age_combo, False, False, 0)
+
         options_row.pack_start(Gtk.Box(), True, True, 0)
         self.steam_reload_button = Gtk.Button.new_from_icon_name(
             'view-refresh-symbolic', Gtk.IconSize.BUTTON
@@ -3739,7 +3868,19 @@ class WallpaperApp:
         self.steam_account_button.hide()
         options_row.pack_start(self.steam_account_button, False, False, 0)
         filters.pack_start(options_row, False, False, 0)
+
+        self.workshop_active_chips_box = Gtk.FlowBox()
+        self.workshop_active_chips_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.workshop_active_chips_box.set_row_spacing(4)
+        self.workshop_active_chips_box.set_column_spacing(4)
+        self.workshop_active_chips_box.set_no_show_all(True)
+        self.workshop_active_chips_box.hide()
+        filters.pack_start(self.workshop_active_chips_box, False, False, 0)
         page.pack_start(filters, False, False, 0)
+
+        self.workshop_required_tags = set()
+        self.workshop_excluded_tags = set()
+        self.workshop_tag_buttons = {}
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -3799,6 +3940,13 @@ class WallpaperApp:
         self.steam_detail_tags.set_line_wrap(True)
         self.steam_detail_tags.get_style_context().add_class('dim-label')
         self.steam_details_box.pack_start(self.steam_detail_tags, False, False, 0)
+        gallery_body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.workshop_filter_revealer = Gtk.Revealer()
+        self.workshop_filter_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
+        self.workshop_filter_revealer.set_reveal_child(False)
+        self.workshop_filter_revealer.add(self._build_steam_filter_panel())
+        gallery_body.pack_start(self.workshop_filter_revealer, False, False, 0)
+
         gallery_split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         gallery_split.set_wide_handle(True)
         gallery_split.pack1(scroll, True, False)
@@ -3807,7 +3955,8 @@ class WallpaperApp:
         details_scroll.set_min_content_width(320)
         details_scroll.add(self.steam_details_box)
         gallery_split.pack2(details_scroll, False, False)
-        gallery.pack_start(gallery_split, True, True, 0)
+        gallery_body.pack_start(gallery_split, True, True, 0)
+        gallery.pack_start(gallery_body, True, True, 0)
 
         self.steam_browse_stack.add_named(gallery, 'gallery')
         self.steam_browse_stack.set_visible_child_name('signed-out')
@@ -4202,6 +4351,199 @@ class WallpaperApp:
                 tr('No se pudo cerrar la sesión de Steam: {error}', error=error)
             )
 
+    def _build_steam_filter_panel(self):
+        Gtk = self.Gtk
+        panel_scroll = Gtk.ScrolledWindow()
+        panel_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        panel_scroll.set_size_request(235, -1)
+        panel_scroll.get_style_context().add_class('workshop-filter-panel')
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(4)
+
+        res_title = Gtk.Label(label=tr('RESOLUCIÓN'), xalign=0)
+        res_title.get_style_context().add_class('section-title')
+        box.pack_start(res_title, False, False, 0)
+        self.workshop_resolution_combo = Gtk.ComboBoxText()
+        self.workshop_resolution_combo.append('', tr('<ninguna seleccionada>'))
+        for res in workshop.WORKSHOP_RESOLUTIONS:
+            self.workshop_resolution_combo.append(res, res)
+        self.workshop_resolution_combo.set_active_id('')
+        self.workshop_resolution_combo.connect('changed', self.on_workshop_extra_filter_changed)
+        box.pack_start(self.workshop_resolution_combo, False, False, 0)
+
+        cat_title = Gtk.Label(label=tr('CATEGORÍA'), xalign=0)
+        cat_title.get_style_context().add_class('section-title')
+        cat_title.set_margin_top(4)
+        box.pack_start(cat_title, False, False, 0)
+        self.workshop_category_combo = Gtk.ComboBoxText()
+        self.workshop_category_combo.append('', tr('<ninguna seleccionada>'))
+        for category in workshop.WORKSHOP_CATEGORIES:
+            self.workshop_category_combo.append(category, category)
+        self.workshop_category_combo.set_active_id('')
+        self.workshop_category_combo.connect('changed', self.on_workshop_extra_filter_changed)
+        box.pack_start(self.workshop_category_combo, False, False, 0)
+
+        self._append_tag_filter_section(box, tr('MISCELÁNEOS'), workshop.WORKSHOP_MISC_TAGS)
+        self._append_tag_filter_section(box, tr('GÉNERO'), workshop.WORKSHOP_GENRE_TAGS)
+
+        panel_scroll.add(box)
+        return panel_scroll
+
+    def _append_tag_filter_section(self, container, heading, tags):
+        Gtk = self.Gtk
+        Pango = self.Pango
+        title = Gtk.Label(label=heading, xalign=0)
+        title.get_style_context().add_class('section-title')
+        title.set_margin_top(6)
+        container.pack_start(title, False, False, 0)
+        for tag in tags:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            inc_btn = Gtk.Button(label='+')
+            inc_btn.set_tooltip_text(tr('Incluir etiqueta: {tag}', tag=tag))
+            inc_btn.get_style_context().add_class('tag-toggle')
+            inc_btn.get_style_context().add_class('tag-include')
+            inc_btn.connect('clicked', self.on_workshop_tag_clicked, tag, True)
+            exc_btn = Gtk.Button(label='-')
+            exc_btn.set_tooltip_text(tr('Excluir etiqueta: {tag}', tag=tag))
+            exc_btn.get_style_context().add_class('tag-toggle')
+            exc_btn.get_style_context().add_class('tag-exclude')
+            exc_btn.connect('clicked', self.on_workshop_tag_clicked, tag, False)
+            label = Gtk.Label(label=tag, xalign=0)
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            row.pack_start(inc_btn, False, False, 0)
+            row.pack_start(exc_btn, False, False, 0)
+            row.pack_start(label, True, True, 0)
+            container.pack_start(row, False, False, 0)
+            self.workshop_tag_buttons[tag] = (inc_btn, exc_btn)
+
+    def on_workshop_filters_toggled(self, button):
+        if hasattr(self, 'workshop_filter_revealer'):
+            self.workshop_filter_revealer.set_reveal_child(button.get_active())
+
+    def on_workshop_sort_changed(self, _combo):
+        sort = self.workshop_sort_combo.get_active_id() or 'trend'
+        if hasattr(self, 'workshop_days_combo'):
+            self.workshop_days_combo.set_sensitive(sort == 'trend')
+        self.load_steam_workshop()
+
+    def on_workshop_extra_filter_changed(self, _widget):
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
+    def on_workshop_tag_clicked(self, _button, tag, include):
+        if include:
+            if tag in self.workshop_required_tags:
+                self.workshop_required_tags.remove(tag)
+            else:
+                self.workshop_required_tags.add(tag)
+                self.workshop_excluded_tags.discard(tag)
+        else:
+            if tag in self.workshop_excluded_tags:
+                self.workshop_excluded_tags.remove(tag)
+            else:
+                self.workshop_excluded_tags.add(tag)
+                self.workshop_required_tags.discard(tag)
+        self._sync_workshop_tag_buttons()
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
+    def on_workshop_clear_filters(self, _button=None):
+        self.workshop_entry.set_text('')
+        self.workshop_sort_combo.set_active_id('trend')
+        if hasattr(self, 'workshop_days_combo'):
+            self.workshop_days_combo.set_active_id('auto')
+            self.workshop_days_combo.set_sensitive(True)
+        self.workshop_type_combo.set_active_id('Video')
+        if hasattr(self, 'workshop_age_combo'):
+            self.workshop_age_combo.set_active_id('')
+        if hasattr(self, 'workshop_resolution_combo'):
+            self.workshop_resolution_combo.set_active_id('')
+        if hasattr(self, 'workshop_category_combo'):
+            self.workshop_category_combo.set_active_id('')
+        self.workshop_required_tags.clear()
+        self.workshop_excluded_tags.clear()
+        self._sync_workshop_tag_buttons()
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
+    def _sync_workshop_tag_buttons(self):
+        for tag, (inc_btn, exc_btn) in getattr(self, 'workshop_tag_buttons', {}).items():
+            inc_ctx = inc_btn.get_style_context()
+            exc_ctx = exc_btn.get_style_context()
+            if tag in self.workshop_required_tags:
+                inc_ctx.add_class('tag-active')
+            else:
+                inc_ctx.remove_class('tag-active')
+            if tag in self.workshop_excluded_tags:
+                exc_ctx.add_class('tag-active')
+            else:
+                exc_ctx.remove_class('tag-active')
+
+    def _collect_workshop_tag_filters(self):
+        required = []
+        age_combo = getattr(self, 'workshop_age_combo', None)
+        if age_combo is not None and age_combo.get_active_id():
+            required.append(age_combo.get_active_id())
+        res_combo = getattr(self, 'workshop_resolution_combo', None)
+        if res_combo is not None and res_combo.get_active_id():
+            required.append(res_combo.get_active_id())
+        cat_combo = getattr(self, 'workshop_category_combo', None)
+        if cat_combo is not None and cat_combo.get_active_id():
+            required.append(cat_combo.get_active_id())
+        for tag in sorted(getattr(self, 'workshop_required_tags', ())):
+            if tag not in required:
+                required.append(tag)
+        excluded = sorted(getattr(self, 'workshop_excluded_tags', ()))
+        return required, excluded
+
+    def _refresh_workshop_filter_chips(self):
+        Gtk = self.Gtk
+        chips_box = getattr(self, 'workshop_active_chips_box', None)
+        if chips_box is None:
+            return
+        for child in chips_box.get_children():
+            chips_box.remove(child)
+        required, excluded = self._collect_workshop_tag_filters()
+        for tag in required:
+            chip = Gtk.Button(label=f'+ {tag} ×')
+            chip.get_style_context().add_class('filter-chip')
+            chip.connect('clicked', self._remove_workshop_filter_chip, tag, True)
+            chips_box.add(chip)
+        for tag in excluded:
+            chip = Gtk.Button(label=f'- {tag} ×')
+            chip.get_style_context().add_class('filter-chip')
+            chip.connect('clicked', self._remove_workshop_filter_chip, tag, False)
+            chips_box.add(chip)
+        if required or excluded:
+            chips_box.show_all()
+        else:
+            chips_box.hide()
+
+    def _remove_workshop_filter_chip(self, _button, tag, include):
+        if include:
+            if getattr(self, 'workshop_age_combo', None) and self.workshop_age_combo.get_active_id() == tag:
+                self.workshop_age_combo.set_active_id('')
+                return
+            if (
+                getattr(self, 'workshop_resolution_combo', None)
+                and self.workshop_resolution_combo.get_active_id() == tag
+            ):
+                self.workshop_resolution_combo.set_active_id('')
+                return
+            if (
+                getattr(self, 'workshop_category_combo', None)
+                and self.workshop_category_combo.get_active_id() == tag
+            ):
+                self.workshop_category_combo.set_active_id('')
+                return
+            self.workshop_required_tags.discard(tag)
+        else:
+            self.workshop_excluded_tags.discard(tag)
+        self._sync_workshop_tag_buttons()
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
     def load_steam_workshop(self, page=1):
         if not self.steam_authenticated:
             self.steam_browse_stack.set_visible_child_name('signed-out')
@@ -4222,9 +4564,19 @@ class WallpaperApp:
         sort = self.workshop_sort_combo.get_active_id() or 'trend'
         type_combo = getattr(self, 'workshop_type_combo', None)
         wallpaper_type = (type_combo.get_active_id() if type_combo is not None else None) or 'Video'
+        days_combo = getattr(self, 'workshop_days_combo', None)
+        days = (days_combo.get_active_id() if days_combo is not None else None) or 'auto'
+        required_tags, excluded_tags = self._collect_workshop_tag_filters()
         cookies = dict(self.steam_cookies)
+        kwargs = {}
+        if days != 'auto':
+            kwargs['days'] = days
+        if required_tags:
+            kwargs['required_tags'] = required_tags
+        if excluded_tags:
+            kwargs['excluded_tags'] = excluded_tags
         future = self.thumb_pool.submit(
-            workshop.search_workshop, query, sort, page, cookies, wallpaper_type
+            workshop.search_workshop, query, sort, page, cookies, wallpaper_type, **kwargs
         )
         future.add_done_callback(
             lambda completed: self.GLib.idle_add(
@@ -4648,14 +5000,8 @@ class WallpaperApp:
             card.set_size_request(144, 144)
             card.set_border_width(4)
             card.get_style_context().add_class('wallpaper-card')
-            if key == 'workshop' and kind == 'video':
+            if key == 'workshop':
                 image = self.create_preview_area(THUMB_WIDTH, THUMB_HEIGHT)
-            elif key == 'workshop':
-                image = self.Gtk.Image.new_from_icon_name(
-                    'text-html' if kind == 'web' else 'applications-games',
-                    self.Gtk.IconSize.DIALOG,
-                )
-                image.set_size_request(THUMB_WIDTH, THUMB_HEIGHT)
             else:
                 image = self.Gtk.Image.new_from_icon_name(
                     'video-x-generic', self.Gtk.IconSize.DIALOG
@@ -4684,7 +5030,11 @@ class WallpaperApp:
             if video == self.video:
                 flow.select_child(card.get_parent())
             if kind == 'video':
-                items.append((video, image))
+                items.append(('video:' + str(video), image))
+            elif kind == 'web':
+                items.append(('web:' + str(video), image))
+            elif kind == 'scene':
+                items.append(('scene:' + str(video), image))
         flow.show_all()
         if items:
             threading.Thread(
@@ -4743,47 +5093,148 @@ class WallpaperApp:
     def generate_thumbnails(self, items, key, generation, cache_enabled):
         if cache_enabled:
             THUMB_CACHE.mkdir(parents=True, exist_ok=True)
-        for video, image in items:
+        for item_key, image in items:
             if generation != self.generations[key]:
                 return
             try:
-                targets = self.thumbnail_paths(video)
-                if cache_enabled and all(path.exists() for path in targets):
-                    frame_data = [path.read_bytes() for path in targets]
-                    self.GLib.idle_add(
-                        self.set_thumbnail_frames, image, frame_data, key, generation
-                    )
-                    continue
-                with tempfile.TemporaryDirectory() as tmp:
-                    subprocess.run(
-                        [
-                            self.controller.mpv,
-                            '--no-config',
-                            '--no-audio',
-                            '--vo=image',
-                            '--vo-image-format=jpg',
-                            f'--vo-image-outdir={tmp}',
-                            '--frames=8',
-                            '--start=10%',
-                            '--vf=fps=4,scale=480:-2',
-                            str(video),
-                        ],
-                        capture_output=True,
-                        timeout=30,
-                    )
-                    frames = sorted(Path(tmp).glob('*.jpg'))
-                    if not frames:
-                        continue
-                    frames = frames[:THUMBNAIL_FRAME_COUNT]
-                    if cache_enabled:
-                        for frame, target in zip(frames, targets, strict=False):
-                            shutil.copyfile(frame, target)
-                    frame_data = [frame.read_bytes() for frame in frames]
-                    self.GLib.idle_add(
-                        self.set_thumbnail_frames, image, frame_data, key, generation
-                    )
+                if item_key.startswith('web:'):
+                    self._generate_web_thumbnail(item_key[4:], image, cache_enabled, key, generation)
+                elif item_key.startswith('scene:'):
+                    self._generate_scene_thumbnail(item_key[6:], image, cache_enabled, key, generation)
+                else:
+                    self._generate_video_thumbnail(item_key, image, cache_enabled, key, generation)
             except (OSError, subprocess.SubprocessError):
                 continue
+
+    def _generate_video_thumbnail(self, video_key, image, cache_enabled, key, generation):
+        video = Path(video_key[6:])  # Remove 'video:' prefix
+        targets = self.thumbnail_paths(video)
+        if cache_enabled and all(path.exists() for path in targets):
+            frame_data = [path.read_bytes() for path in targets]
+            self.GLib.idle_add(
+                self.set_thumbnail_frames, image, frame_data, key, generation
+            )
+            return
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(
+                [
+                    self.controller.mpv,
+                    '--no-config',
+                    '--no-audio',
+                    '--vo=image',
+                    '--vo-image-format=jpg',
+                    f'--vo-image-outdir={tmp}',
+                    '--frames=8',
+                    '--start=10%',
+                    '--vf=fps=4,scale=480:-2',
+                    str(video),
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+            frames = sorted(Path(tmp).glob('*.jpg'))
+            if not frames:
+                return
+            frames = frames[:THUMBNAIL_FRAME_COUNT]
+            if cache_enabled:
+                for frame, target in zip(frames, targets, strict=False):
+                    shutil.copyfile(frame, target)
+            frame_data = [frame.read_bytes() for frame in frames]
+            self.GLib.idle_add(
+                self.set_thumbnail_frames, image, frame_data, key, generation
+            )
+
+    def _generate_web_thumbnail(self, wallpaper_path, image, cache_enabled, key, generation):
+        wallpaper_dir = Path(wallpaper_path).parent
+        # Look for common thumbnail files
+        for thumb_name in ['thumbnail.png', 'preview.png', 'thumb.png', 'cover.png']:
+            thumb_path = wallpaper_dir / thumb_name
+            if thumb_path.exists():
+                try:
+                    pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        str(thumb_path), THUMB_WIDTH, THUMB_HEIGHT, True
+                    )
+                    # Convert pixbuf to PNG bytes
+                    success, buffer = pixbuf.save_to_bufferv('png')
+                    if success:
+                        data = bytes(buffer)
+                        self.GLib.idle_add(
+                            self.set_thumbnail_frames, image, [data], key, generation
+                        )
+                    return
+                except Exception:
+                    pass
+
+    def _generate_scene_thumbnail(self, wallpaper_path, image, cache_enabled, key, generation):
+        wallpaper_dir = Path(wallpaper_path).parent
+        # Look for existing thumbnail
+        for thumb_name in ['thumbnail.png', 'preview.png', 'thumb.png', 'cover.png', 'scene.png']:
+            thumb_path = wallpaper_dir / thumb_name
+            if thumb_path.exists():
+                try:
+                    pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        str(thumb_path), THUMB_WIDTH, THUMB_HEIGHT, True
+                    )
+                    success, buffer = pixbuf.save_to_bufferv('png')
+                    if success:
+                        data = bytes(buffer)
+                        self.GLib.idle_add(
+                            self.set_thumbnail_frames, image, [data], key, generation
+                        )
+                    return
+                except Exception:
+                    pass
+        # Generate thumbnail using linux-wallpaperengine
+        assets_dir = workshop.wallpaper_engine_assets_dir()
+        if not assets_dir:
+            return
+        # Serialize scene thumbnail generation: only one at a time to avoid
+        # spawning multiple linux-wallpaperengine processes that kill performance.
+        if not self._scene_thumb_lock.acquire(blocking=False):
+            return  # Another scene is being processed; skip this one
+        try:
+            thumb_path = wallpaper_dir / 'thumbnail.png'
+            output_name = self.get_primary_output_name()
+            if output_name:
+                # Use --screen-root (renders to root window, invisible) instead of --window
+                cmd = [
+                    'linux-wallpaperengine',
+                    '--scaling', 'fill',
+                    '--screenshot', str(thumb_path),
+                    '--screenshot-delay', '2',
+                    '--assets-dir', str(assets_dir),
+                    '--screen-root', output_name,
+                    '--silent',
+                    str(wallpaper_dir),
+                ]
+            else:
+                # Fallback to off-screen window if output detection fails
+                cmd = [
+                    'linux-wallpaperengine',
+                    '--scaling', 'fill',
+                    '--screenshot', str(thumb_path),
+                    '--screenshot-delay', '2',
+                    '--assets-dir', str(assets_dir),
+                    '--window', '5000x5000x320x240',
+                    '--silent',
+                    str(wallpaper_dir),
+                ]
+            # Reduced timeout: 30s should be enough for a screenshot
+            subprocess.run(cmd, capture_output=True, timeout=30)
+            if thumb_path.exists():
+                pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    str(thumb_path), THUMB_WIDTH, THUMB_HEIGHT, True
+                )
+                success, buffer = pixbuf.save_to_bufferv('png')
+                if success:
+                    data = bytes(buffer)
+                    self.GLib.idle_add(
+                        self.set_thumbnail_frames, image, [data], key, generation
+                    )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        finally:
+            self._scene_thumb_lock.release()
 
     def set_thumbnail_frames(self, image, frame_data, key, generation):
         if generation != self.generations[key]:
@@ -5052,7 +5503,13 @@ class WallpaperApp:
 
     @staticmethod
     def wallpaper_kind(path):
-        return 'web' if Path(path).suffix.lower() in ('.html', '.htm') else 'video'
+        path = Path(path)
+        suffix = path.suffix.lower()
+        if suffix in ('.html', '.htm'):
+            return 'web'
+        if suffix == '.pkg' or path.name.lower() == 'scene.json':
+            return 'scene'
+        return 'video'
 
     def desktop_wallpaper(self, desktop):
         """Return (path, kind) chosen for a workspace, or None when unassigned."""
@@ -5086,6 +5543,15 @@ class WallpaperApp:
                 return
             self.GLib.idle_add(self.show_desktop_video, path, desktop)
             return
+        if kind == 'scene':
+            if (
+                getattr(self, 'scene_wallpaper_running', False)
+                and self.video is not None
+                and str(self.video) == str(path)
+            ):
+                return
+            self.GLib.idle_add(self.show_desktop_video, path, desktop)
+            return
         if (
             not web_running
             and self.controller.running
@@ -5114,12 +5580,21 @@ class WallpaperApp:
         video = Path(video)
         if self.controller.current_desktop_index != desktop:
             return False
-        if self.wallpaper_kind(video) == 'web':
+        kind = self.wallpaper_kind(video)
+        if kind == 'web':
+            self.stop_scene_wallpaper()
             self.video = video
             self.video_type = 'web'
             self.start_web_wallpaper(video, 'web', quiet=True)
             self.update_selected_video()
             return False
+        if kind == 'scene':
+            self.video = video
+            self.video_type = 'scene'
+            self.start_scene_wallpaper(video, quiet=True)
+            self.update_selected_video()
+            return False
+        self.stop_scene_wallpaper()
         self.suspend_web_wallpaper()
         # Get saved positions for the NEW desktop
         start_positions = None
@@ -5155,17 +5630,21 @@ class WallpaperApp:
         if enabled:
             desktop = self.controller.current_desktop()
             self.controller.current_desktop_index = desktop
-            active = (
-                self.web_wallpaper_path
-                if getattr(self, 'web_wallpaper_running', False)
-                else self.controller.active_video
-            )
+            if getattr(self, 'web_wallpaper_running', False):
+                active = self.web_wallpaper_path
+            elif getattr(self, 'scene_wallpaper_running', False):
+                active = self.video
+            else:
+                active = self.controller.active_video
             if desktop is not None and active is not None:
                 data['desktop_videos'].setdefault(str(desktop), str(active))
             if getattr(self, 'web_wallpaper_running', False):
                 self.start_web_desktop_guard()
+            elif getattr(self, 'scene_wallpaper_running', False):
+                self.start_scene_desktop_guard()
         else:
             self.stop_web_desktop_guard()
+            self.stop_scene_desktop_guard()
         self.preferences.save()
         self.refresh_desktop_summary()
 
@@ -5268,9 +5747,14 @@ class WallpaperApp:
                 return
 
         # No crossfade possible or not requested - hard switch
+        if new_type == 'scene' and Path(self.video).suffix.lower() not in ('.html', '.htm'):
+            self.start_scene_wallpaper(self.video, quiet=quiet)
+            return
         if new_type in ('web', 'scene'):
+            self.stop_scene_wallpaper()
             self.start_web_wallpaper(self.video, self.video_type, quiet=quiet)
             return
+        self.stop_scene_wallpaper()
         self.stop_web_wallpaper()
         self.quiet_start = quiet
         start_positions = getattr(self.controller, 'startup_resume_positions', None)
@@ -5541,10 +6025,609 @@ class WallpaperApp:
         self.GLib.timeout_add(33, tick)
 
     def stop_wallpaper(self, *_args):
+        self.stop_scene_wallpaper()
         self.stop_web_wallpaper()
         self.controller.stop()
         self.status.set_text(tr('Fondo detenido.'))
         self.update_running_state()
+
+    def stop_scene_wallpaper(self):
+        was_running = bool(
+            getattr(self, 'scene_processes', [])
+            or getattr(self, 'scene_wallpaper_running', False)
+        )
+        self.cancel_scene_poll()
+        if getattr(self, 'scene_desktop_timer_id', None) is not None:
+            self.GLib.source_remove(self.scene_desktop_timer_id)
+            self.scene_desktop_timer_id = None
+        for process in getattr(self, 'scene_processes', []):
+            with contextlib.suppress(OSError):
+                if process.poll() is None:
+                    # A SIGSTOPped renderer would not handle SIGTERM until resumed.
+                    process.send_signal(signal.SIGCONT)
+                    process.terminate()
+                    try:
+                        process.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+        self.scene_processes = []
+        self.scene_wallpaper_running = False
+        self.scene_paused = False
+        if getattr(self, 'scene_icon_layer', None) is not None:
+            if getattr(self.controller, 'icon_layer', None) is self.scene_icon_layer:
+                self.remove_icon_layer()
+            self.scene_icon_layer = None
+        self.scene_window_ids = []
+        self.scene_layer_windows = []
+        self.scene_process_areas = {}
+        self.scene_window_areas = {}
+        self.scene_desktop_xid = 0
+        self.scene_geometry_deadline = 0.0
+        if getattr(self, 'scene_geometry_timer_id', None) is not None:
+            self.GLib.source_remove(self.scene_geometry_timer_id)
+            self.scene_geometry_timer_id = None
+        self.scene_previous_active = 0
+        if was_running:
+            self.update_running_state()
+
+    def cancel_scene_poll(self):
+        if getattr(self, 'scene_poll_timer_id', None) is not None:
+            self.GLib.source_remove(self.scene_poll_timer_id)
+            self.scene_poll_timer_id = None
+        if getattr(self, 'scene_finalize_timer_id', None) is not None:
+            self.GLib.source_remove(self.scene_finalize_timer_id)
+            self.scene_finalize_timer_id = None
+
+    def scene_properties(self):
+        if self.scene_x11 is None:
+            self.scene_x11 = XProps()
+        return self.scene_x11
+
+    def scene_active_window(self):
+        try:
+            props = self.scene_properties()
+        except OSError:
+            return 0
+        return props.active_window()
+
+    def monitor_geometries(self):
+        """Return one (x, y, width, height) area per distinct monitor."""
+        display = self.controller.display
+        geometries = []
+        try:
+            count = display.get_n_monitors()
+        except AttributeError:  # pragma: no cover - X11 display always has monitors
+            count = 0
+        for index in range(count):
+            monitor = display.get_monitor(index)
+            if monitor is None:
+                continue
+            geometry = monitor.get_geometry()
+            area = (geometry.x, geometry.y, geometry.width, geometry.height)
+            if area[2] > 0 and area[3] > 0 and area not in geometries:
+                geometries.append(area)
+        if not geometries:
+            screen = display.get_default_screen()
+            geometries.append((0, 0, screen.get_width(), screen.get_height()))
+        return geometries
+
+    def get_primary_output_name(self):
+        """Get the XRandR output name (e.g., 'HDMI-1') of the primary monitor.
+        Returns None if detection fails."""
+        if getattr(self, '_primary_output', None) is not None:
+            return self._primary_output
+        try:
+            output = subprocess.run(
+                ['xrandr', '--query'],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+            for line in output.splitlines():
+                # Look for "HDMI-1 connected 1366x768+0+0" or similar
+                if ' connected ' in line and '+' in line:
+                    # Format: "HDMI-1 connected 1366x768+0+0 ..."
+                    name = line.split()[0]
+                    if name and not name.startswith(' ') and name != 'connected':
+                        self._primary_output = name
+                        return name
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    def retag_scene_window(self, props, xid, area=None):
+        """Turn the renderer's normal, always-on-top window into a desktop layer."""
+        try:
+            # xfwm4 re-evaluates the window when the type changes and moves it to
+            # the desktop layer, hiding its taskbar entry and decorations.
+            props.set_window_type(xid)
+            props.set_wm_state(xid, ['_NET_WM_STATE_ABOVE'], add=False)
+            # Also remove maximized states that the renderer might have set.
+            props.set_wm_state(
+                xid,
+                [
+                    '_NET_WM_STATE_MAXIMIZED_HORZ',
+                    '_NET_WM_STATE_MAXIMIZED_VERT',
+                    '_NET_WM_STATE_FULLSCREEN',
+                ],
+                add=False,
+            )
+            props.set_wm_state(
+                xid,
+                [
+                    '_NET_WM_STATE_STICKY',
+                    '_NET_WM_STATE_SKIP_TASKBAR',
+                    '_NET_WM_STATE_SKIP_PAGER',
+                ],
+                add=True,
+            )
+            if area is not None:
+                # xfwm4 places a newly retagged desktop window at the workarea
+                # origin, leaving the panel strip uncovered and pushing the
+                # bottom of the scene off-screen. Force the monitor geometry.
+                props.move_resize_window(xid, *area)
+        except OSError:
+            return False
+        return True
+
+    def poll_scene_windows(self):
+        self.scene_poll_timer_id = None
+        if not getattr(self, 'scene_wallpaper_running', False):
+            return False
+        try:
+            props = self.scene_properties()
+        except OSError:
+            return False
+
+        clients = props.get(props.root, '_NET_CLIENT_LIST')
+        living_pids = set()
+        for process in self.scene_processes:
+            if process.poll() is None:
+                living_pids.add(process.pid)
+                # linux-wallpaperengine spawns a child that owns the window.
+                try:
+                    for child in Path(f'/proc/{process.pid}/task').iterdir():
+                        if child.name.isdigit():
+                            living_pids.add(int(child.name))
+                except OSError:
+                    pass
+        found = set(self.scene_window_ids)
+        for xid in clients:
+            if xid in found:
+                continue
+            pids = props.get(xid, '_NET_WM_PID')
+            if not pids or pids[0] not in living_pids:
+                continue
+            # Find the parent process for this window to get its monitor area.
+            parent_pid = None
+            for process in self.scene_processes:
+                if process.pid == pids[0] or self._is_child_of(process.pid, pids[0]):
+                    parent_pid = process.pid
+                    break
+            area = self.scene_process_areas.get(parent_pid) if parent_pid else None
+            if self.retag_scene_window(props, xid, area):
+                found.add(xid)
+                self.scene_window_ids.append(xid)
+                if area is not None:
+                    self.scene_window_areas[xid] = area
+                # Start aggressive geometry enforcement immediately after first retag.
+                if getattr(self, 'scene_geometry_timer_id', None) is None:
+                    self.scene_geometry_deadline = time.monotonic() + 5.0
+                    self.scene_geometry_timer_id = self.GLib.timeout_add(
+                        200, self._enforce_scene_geometry_aggressive
+                    )
+
+        if self.scene_window_ids and len(self.scene_window_ids) >= len(self.scene_processes):
+            self.scene_finalize_timer_id = self.GLib.timeout_add(
+                250, self.finalize_scene_windows
+            )
+            return False
+        if not living_pids and not self.scene_window_ids:
+            self.stop_scene_wallpaper()
+            self.status.set_text(
+                tr('linux-wallpaperengine terminó sin crear una ventana.')
+            )
+            return False
+        if time.monotonic() >= self.scene_poll_deadline:
+            self.stop_scene_wallpaper()
+            self.status.set_text(
+                tr('La escena no apareció a tiempo. Revisa la escena o el renderizador.')
+            )
+            return False
+        return True
+
+    def _is_child_of(self, parent_pid, candidate_pid):
+        """Check if candidate_pid is a descendant of parent_pid."""
+        try:
+            current = candidate_pid
+            while current != 1 and current != parent_pid:
+                stat_text = Path(f'/proc/{current}/stat').read_text()
+                # stat format: pid (comm) state ppid pgrp session tty_nr ...
+                # comm may contain spaces and is wrapped in parentheses.
+                close_paren = stat_text.rfind(')')
+                if close_paren == -1:
+                    return False
+                fields = stat_text[close_paren + 1:].split()
+                # fields[0] = state, fields[1] = ppid
+                if len(fields) < 2:
+                    return False
+                current = int(fields[1])
+            return current == parent_pid
+        except OSError:
+            return False
+
+    def find_scene_desktop_window(self):
+        try:
+            return XfceIconLayer.find_xfdesktop_window(
+                self.controller.display, self.controller.GdkX11
+            )
+        except (OSError, RuntimeError):
+            return None
+
+    def finalize_scene_windows(self):
+        self.scene_finalize_timer_id = None
+        if not getattr(self, 'scene_wallpaper_running', False) or not self.scene_window_ids:
+            return False
+
+        GdkX11 = self.controller.GdkX11
+        display = self.controller.display
+        layers = []
+        for xid in self.scene_window_ids:
+            try:
+                window = GdkX11.X11Window.foreign_new_for_display(display, xid)
+            except Exception:  # pragma: no cover - window vanished during startup
+                window = None
+            if window is not None:
+                layers.append(ForeignLayerWindow(window))
+        self.scene_layer_windows = layers
+        self.scene_icon_layer = None
+
+        desktop_window = self.find_scene_desktop_window()
+        if desktop_window is not None:
+            with contextlib.suppress(Exception):
+                self.scene_desktop_xid = desktop_window.get_xid()
+        # Reapply the monitor geometry: xfwm4 may have placed the retagged
+        # window at the workarea origin after the first move.
+        self.apply_scene_geometry()
+        for layer in layers:
+            if desktop_window is not None:
+                with contextlib.suppress(Exception):
+                    layer.get_window().restack(desktop_window, True)
+
+        if (
+            layers
+            and self.preferences.data.get('show_icons', True)
+            and XfceIconLayer.available()
+        ):
+            try:
+                self.controller.create_icon_layer(
+                    self.preferences, layers=layers, click_through=True
+                )
+                self.scene_icon_layer = self.controller.icon_layer
+                desktop_window = getattr(self.controller, 'desktop_window', desktop_window)
+            except (OSError, RuntimeError) as error:
+                self.controller.icon_layer_error = str(error)
+
+        # Hiding the native icons makes xfdesktop repaint; lift the scene again.
+        for layer in layers:
+            if desktop_window is not None:
+                with contextlib.suppress(Exception):
+                    layer.get_window().restack(desktop_window, True)
+
+        self.restore_scene_focus()
+        return False
+
+    def _enforce_scene_geometry_aggressive(self):
+        """Run every 200ms during the first 5s to keep the scene at monitor geometry."""
+        if not getattr(self, 'scene_wallpaper_running', False):
+            self.scene_geometry_timer_id = None
+            return False
+        self.apply_scene_geometry()
+        if time.monotonic() >= getattr(self, 'scene_geometry_deadline', 0.0):
+            self.scene_geometry_timer_id = None
+            return False
+        return True
+
+    def restore_scene_focus(self):
+        previous = getattr(self, 'scene_previous_active', 0)
+        self.scene_previous_active = 0
+        if not previous or previous in self.scene_window_ids:
+            return
+        try:
+            props = self.scene_properties()
+            if previous not in props.get(props.root, '_NET_CLIENT_LIST'):
+                return
+            props.activate_window(previous)
+        except OSError:
+            pass
+
+    def start_scene_desktop_guard(self):
+        self.stop_scene_desktop_guard()
+        # Keep the scene above xfdesktop and below normal windows even if a
+        # pager/dock action restacks the desktop layer. The same timer keeps
+        # the per-workspace wallpaper in sync when that option is enabled.
+        self.scene_desktop_timer_id = self.GLib.timeout_add_seconds(
+            1, self.watch_scene_desktop
+        )
+
+    def stop_scene_desktop_guard(self):
+        if getattr(self, 'scene_desktop_timer_id', None) is not None:
+            self.GLib.source_remove(self.scene_desktop_timer_id)
+            self.scene_desktop_timer_id = None
+
+    def apply_scene_geometry(self):
+        if not getattr(self, 'scene_wallpaper_running', False):
+            return
+        areas = getattr(self, 'scene_window_areas', {})
+        if not areas:
+            return
+        try:
+            props = self.scene_properties()
+        except OSError:
+            return
+        gdk_windows = {}
+        for layer in getattr(self, 'scene_layer_windows', []):
+            with contextlib.suppress(Exception):
+                gdk_window = layer.get_window()
+                if gdk_window is not None:
+                    gdk_windows[gdk_window.get_xid()] = gdk_window
+        for xid, area in list(areas.items()):
+            gdk_window = gdk_windows.get(xid)
+            if gdk_window is not None:
+                try:
+                    position = gdk_window.get_position()
+                    if (
+                        position == (area[0], area[1])
+                        and gdk_window.get_width() == area[2]
+                        and gdk_window.get_height() == area[3]
+                    ):
+                        continue
+                except Exception:  # pragma: no cover - window vanished
+                    pass
+            with contextlib.suppress(OSError):
+                props.move_resize_window(xid, *area)
+            # Remove maximized/fullscreen states that xfwm4 may re-apply after mapping.
+            with contextlib.suppress(OSError):
+                props.set_wm_state(
+                    xid,
+                    [
+                        '_NET_WM_STATE_MAXIMIZED_HORZ',
+                        '_NET_WM_STATE_MAXIMIZED_VERT',
+                        '_NET_WM_STATE_FULLSCREEN',
+                    ],
+                    add=False,
+                )
+
+    def restore_scene_stacking(self):
+        """Keep xfdesktop < scene < icon layer < normal windows."""
+        layers = getattr(self, 'scene_layer_windows', [])
+        if not layers or not getattr(self, 'scene_wallpaper_running', False):
+            return
+        try:
+            props = self.scene_properties()
+            stack = props.get(props.root, '_NET_CLIENT_LIST_STACKING')
+        except OSError:
+            return
+        if not stack:
+            return
+        windows = []
+        for layer in layers:
+            with contextlib.suppress(Exception):
+                gdk_window = layer.get_window()
+                if gdk_window is not None:
+                    windows.append(gdk_window)
+        scene_xids = [window.get_xid() for window in windows if window.get_xid() in stack]
+        if not scene_xids:
+            return
+
+        desktop = getattr(self, 'scene_desktop_xid', 0)
+        if desktop not in stack:
+            desktop_window = getattr(self.controller, 'desktop_window', None)
+            if desktop_window is not None:
+                with contextlib.suppress(Exception):
+                    desktop = desktop_window.get_xid()
+            if desktop not in stack:
+                # xfdesktop can crash and restart while a scene is running.
+                refreshed = self.find_scene_desktop_window()
+                if refreshed is not None:
+                    with contextlib.suppress(Exception):
+                        desktop = refreshed.get_xid()
+                        self.controller.desktop_window = refreshed
+            if desktop not in stack:
+                desktop = 0
+            self.scene_desktop_xid = desktop
+
+        icon_xid = 0
+        if getattr(self, 'scene_icon_layer', None) is not None:
+            with contextlib.suppress(Exception):
+                icon_window = self.scene_icon_layer.window.get_window()
+                if icon_window is not None:
+                    icon_xid = icon_window.get_xid()
+
+        # Clear states that could lift either layer above applications. This is
+        # separate from the stacking check: a WM may record ABOVE without
+        # reordering immediately, and it must not survive the guard pass.
+        for xid in scene_xids:
+            states = props.get(xid, '_NET_WM_STATE', kind='atom')
+            if '_NET_WM_STATE_ABOVE' in states:
+                with contextlib.suppress(OSError):
+                    props.set_wm_state(xid, ['_NET_WM_STATE_ABOVE'], add=False)
+        if icon_xid:
+            states = props.get(icon_xid, '_NET_WM_STATE', kind='atom')
+            if '_NET_WM_STATE_ABOVE' in states:
+                with contextlib.suppress(OSError):
+                    props.set_wm_state(icon_xid, ['_NET_WM_STATE_ABOVE'], add=False)
+            if '_NET_WM_STATE_BELOW' not in states:
+                with contextlib.suppress(OSError):
+                    props.set_wm_state(icon_xid, ['_NET_WM_STATE_BELOW'], add=True)
+
+        ours = set(scene_xids)
+        if icon_xid:
+            ours.add(icon_xid)
+        others = [
+            index for index, xid in enumerate(stack) if xid not in ours and xid != desktop
+        ]
+        scene_positions = [stack.index(xid) for xid in scene_xids]
+        icon_position = stack.index(icon_xid) if icon_xid in stack else None
+        # Some WMs omit the desktop window from _NET_CLIENT_LIST_STACKING even
+        # though it is below everything; do not fight that forever.
+        scenes_ok = (
+            (desktop not in stack or min(scene_positions) > stack.index(desktop))
+            and (not others or max(scene_positions) < min(others))
+        )
+        icon_ok = not icon_xid or (
+            icon_position is not None
+            and icon_position > max(scene_positions)
+            and (not others or icon_position < min(others))
+        )
+        if scenes_ok and icon_ok:
+            return
+        now = time.monotonic()
+        if now - getattr(self, 'scene_last_stack_fix', 0.0) < 1.0:
+            return
+        self.scene_last_stack_fix = now
+
+        if desktop in stack:
+            desktop_gdk = getattr(self.controller, 'desktop_window', None)
+            if desktop_gdk is None:
+                with contextlib.suppress(Exception):
+                    desktop_gdk = self.controller.GdkX11.X11Window.foreign_new_for_display(
+                        self.controller.display, desktop
+                    )
+            if desktop_gdk is not None:
+                for window in windows:
+                    with contextlib.suppress(Exception):
+                        window.restack(desktop_gdk, True)
+        # Do not call restack() on the DOCK icon layer: xfwm4 interprets it as
+        # "bring to the front" and lifts the icons over normal windows. Its
+        # BELOW state already keeps it under applications, above the scene.
+
+    def watch_scene_desktop(self):
+        if not getattr(self, 'scene_wallpaper_running', False):
+            self.scene_desktop_timer_id = None
+            return False
+        processes = getattr(self, 'scene_processes', [])
+        if processes and any(process.poll() is not None for process in processes):
+            self.stop_scene_wallpaper()
+            self.status.set_text(tr('linux-wallpaperengine se detuvo. Revisa la escena.'))
+            return False
+        # xfwm4 can place the retagged window after it is mapped; keep enforcing
+        # the monitor geometry so a panel-sized strip never appears at startup.
+        self.apply_scene_geometry()
+        self.restore_scene_stacking()
+        if self.preferences.data.get('per_desktop'):
+            controller = self.controller
+            if controller.x11 is None:
+                try:
+                    controller.x11 = XProps()
+                except OSError:
+                    return True
+            controller.watch_desktops = True
+            controller.watch_virtual_desktop()
+        return True
+
+    def start_scene_wallpaper(self, path, quiet=False):
+        """Render a Wallpaper Engine scene.pkg using linux-wallpaperengine if installed."""
+        binary = shutil.which('linux-wallpaperengine')
+        if not binary:
+            self.status.set_text(
+                tr(
+                    'Para reproducir escenas (.pkg) instala linux-wallpaperengine '
+                    '(ej. paru -S linux-wallpaperengine-git).'
+                )
+            )
+            return False
+
+        path = Path(path)
+        scene_dir = path.resolve().parent
+        self.stop_scene_wallpaper()
+        self.stop_web_wallpaper()
+        # Keep the app alive while the old player stops, even if its window is hidden.
+        self.scene_wallpaper_running = True
+        if self.controller.running:
+            self.controller.stop()
+
+        fit_mode = self.fit_combo.get_active_id() if hasattr(self, 'fit_combo') else 'cover'
+        audio_enabled = self.audio_switch.get_active() if hasattr(self, 'audio_switch') else False
+        scaling = 'fill' if fit_mode == 'cover' else 'fit'
+
+        base_command = [binary, '--scaling', scaling]
+        if not audio_enabled:
+            base_command.append('--silent')
+        assets_dir = workshop.wallpaper_engine_assets_dir()
+        if assets_dir is not None:
+            # The renderer only auto-detects a few Steam install paths; on
+            # secondary libraries it aborts with "Cannot find a valid assets
+            # folder". Point it at Wallpaper Engine's assets explicitly.
+            base_command.extend(['--assets-dir', str(assets_dir)])
+
+        # Window mode is the only mode that can be lifted above xfdesktop:
+        # --screen-root paints the root pixmap, which xfdesktop covers.
+        geometries = self.monitor_geometries()
+        self.scene_previous_active = self.scene_active_window()
+        processes = []
+        try:
+            for x, y, width, height in geometries:
+                # Negative origins are valid on X11 but the renderer's parser
+                # rejects a leading '-' in --window. Start at 0,0 and move the
+                # window once it is mapped.
+                window_x = max(0, x)
+                window_y = max(0, y)
+                command = [
+                    *base_command,
+                    '--window',
+                    f'{window_x}x{window_y}x{width}x{height}',
+                    str(scene_dir),
+                ]
+                processes.append(
+                    subprocess.Popen(
+                        command,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                        preexec_fn=die_with_parent,
+                    )
+                )
+        except OSError as error:
+            for process in processes:
+                with contextlib.suppress(OSError):
+                    process.terminate()
+            self.scene_wallpaper_running = False
+            if quiet:
+                self.status.set_text(str(error))
+            else:
+                self.show_error(str(error))
+            return False
+
+        self.scene_processes = processes
+        self.scene_process_areas = {
+            process.pid: area for process, area in zip(processes, geometries, strict=True)
+        }
+        self.scene_paused = False
+        self.scene_window_ids = []
+        self.scene_layer_windows = []
+        self.scene_icon_layer = None
+        self.video = path
+        self.video_type = 'scene'
+        data = self.preferences.data
+        data['last_video'] = str(path)
+        data['last_fit'] = fit_mode
+        data['last_audio'] = audio_enabled
+        desktop = self.controller.current_desktop()
+        self.controller.current_desktop_index = desktop
+        self.controller.watch_desktops = bool(data.get('per_desktop'))
+        if data.get('per_desktop') and not quiet and desktop is not None:
+            data['desktop_videos'][str(desktop)] = str(path)
+            self.refresh_desktop_summary()
+        self.preferences.save()
+        self.start_scene_desktop_guard()
+        self.scene_poll_deadline = time.monotonic() + SCENE_WINDOW_TIMEOUT
+        self.scene_poll_timer_id = self.GLib.timeout_add(
+            SCENE_WINDOW_POLL_MS, self.poll_scene_windows
+        )
+        self.status.set_text(tr('Escena activa: {name}', name=scene_dir.name))
+        self.update_running_state()
+        return True
 
     def start_web_wallpaper(self, path, kind, quiet=False, fade_in=None, on_ready=None):
         """Render an HTML wallpaper with WebKitGTK instead of mpv."""
@@ -6245,16 +7328,31 @@ class WallpaperApp:
         if self.controller.running:
             self.controller.set_manual_pause(not self.controller.manual_paused)
             self.update_running_state()
+        elif getattr(self, 'scene_wallpaper_running', False):
+            self.set_scene_paused(not getattr(self, 'scene_paused', False))
+
+    def set_scene_paused(self, paused):
+        self.scene_paused = bool(paused)
+        for process in getattr(self, 'scene_processes', []):
+            with contextlib.suppress(OSError):
+                if process.poll() is None:
+                    process.send_signal(signal.SIGSTOP if self.scene_paused else signal.SIGCONT)
+        self.update_running_state()
 
     def quit_app(self, *_args):
         if self.Gtk.main_level() > 0:
             self.Gtk.main_quit()
 
     def update_running_state(self):
-        running = self.controller.running or getattr(self, 'web_wallpaper_running', False)
+        running = (
+            self.controller.running
+            or getattr(self, 'web_wallpaper_running', False)
+            or getattr(self, 'scene_wallpaper_running', False)
+        )
+        paused = self.controller.manual_paused or getattr(self, 'scene_paused', False)
         if getattr(self, 'tray_items', None):
             self.tray_items['pause'].set_label(
-                tr('Reanudar') if self.controller.manual_paused else tr('Pausar')
+                tr('Reanudar') if paused else tr('Pausar')
             )
             for name in ('pause', 'stop'):
                 self.tray_items[name].set_sensitive(running)
@@ -6263,14 +7361,18 @@ class WallpaperApp:
 
     def on_close(self, *_args):
         # With an active wallpaper the program keeps running in the background.
-        if self.controller.running or getattr(self, 'web_wallpaper_running', False):
+        if (
+            self.controller.running
+            or getattr(self, 'web_wallpaper_running', False)
+            or getattr(self, 'scene_wallpaper_running', False)
+        ):
             self.window.hide()
             return True
         if self.Gtk.main_level() > 0:
             self.Gtk.main_quit()
         return True
 
-    def present(self):
+    def present(self, *_args):
         self.window.show_all()
         self.window.present()
 
@@ -6295,10 +7397,18 @@ def restore_last_wallpaper(app, GLib, attempts=40):
     state = {'left': attempts}
 
     def attempt():
-        if app.controller.running or getattr(app, 'web_wallpaper_running', False):
+        if (
+            app.controller.running
+            or getattr(app, 'web_wallpaper_running', False)
+            or getattr(app, 'scene_wallpaper_running', False)
+        ):
             return False
         app.apply_wallpaper(quiet=True)
-        if app.controller.running or getattr(app, 'web_wallpaper_running', False):
+        if (
+            app.controller.running
+            or getattr(app, 'web_wallpaper_running', False)
+            or getattr(app, 'scene_wallpaper_running', False)
+        ):
             return False
         state['left'] -= 1
         if state['left'] > 0:
@@ -6381,6 +7491,7 @@ def main():
         Gtk.main()
     finally:
         if app is not None:
+            app.stop_scene_wallpaper()
             app.stop_web_wallpaper()
         controller.stop()
     return 0

@@ -5,6 +5,32 @@ _X_ERROR_HANDLER_TYPE = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c
 _X_ERROR_HANDLER = _X_ERROR_HANDLER_TYPE(lambda *_: 0)
 
 
+class _XClientMessageData(ctypes.Union):
+    _fields_ = [
+        ('b', ctypes.c_char * 20),
+        ('s', ctypes.c_short * 10),
+        ('l', ctypes.c_long * 5),
+    ]
+
+
+class _XClientMessageEvent(ctypes.Structure):
+    _fields_ = [
+        ('type', ctypes.c_int),
+        ('serial', ctypes.c_ulong),
+        ('send_event', ctypes.c_int),
+        ('display', ctypes.c_void_p),
+        ('window', ctypes.c_ulong),
+        ('message_type', ctypes.c_ulong),
+        ('format', ctypes.c_int),
+        ('data', _XClientMessageData),
+    ]
+
+
+class _XEvent(ctypes.Union):
+    # XSendEvent expects a pointer to the full XEvent union.
+    _fields_ = [('xclient', _XClientMessageEvent), ('pad', ctypes.c_long * 24)]
+
+
 class XProps:
     """Minimal libX11 reader for window manager properties, without spawning xprop."""
 
@@ -40,12 +66,61 @@ class XProps:
         x.XSetErrorHandler.argtypes = [_X_ERROR_HANDLER_TYPE]
         # Windows can vanish between listing and querying; ignore those X errors.
         x.XSetErrorHandler(_X_ERROR_HANDLER)
+        x.XChangeProperty.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_long),
+            ctypes.c_int,
+        ]
+        x.XSendEvent.restype = ctypes.c_int
+        x.XSendEvent.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_long,
+            ctypes.POINTER(_XEvent),
+        ]
+        x.XMoveWindow.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_int,
+        ]
+        x.XMoveResizeWindow.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_uint,
+            ctypes.c_uint,
+        ]
+        x.XFlush.argtypes = [ctypes.c_void_p]
         self.display = x.XOpenDisplay(None)
         if not self.display:
             raise OSError('cannot open X display')
         self.root = x.XDefaultRootWindow(self.display)
         self.atoms = {}
         self.names = {}
+        self._closed = False
+
+    def close(self):
+        """Close the X11 display connection."""
+        if not self._closed and self.display:
+            try:
+                self.x.XCloseDisplay(self.display)
+            except Exception:
+                pass
+            self.display = None
+            self._closed = True
+
+    def __del__(self):
+        # Don't close in __del__ to avoid segfaults during interpreter shutdown
+        # The display will be closed when the process exits
+        pass
 
     def atom(self, name):
         value = self.atoms.get(name)
@@ -122,3 +197,54 @@ class XProps:
         self.x.XChangeProperty(self.display, window, self.atom(name), 6, 32, 0, data, 1)
         self.x.XFlush.argtypes = [ctypes.c_void_p]
         self.x.XFlush(self.display)
+
+    def set_atoms(self, window, name, values):
+        """Replace an ATOM-list property (for example ``_NET_WM_WINDOW_TYPE``)."""
+        atoms = [self.atom(value) for value in values]
+        data = (ctypes.c_long * len(atoms))(*atoms)
+        self.x.XChangeProperty(self.display, window, self.atom(name), 4, 32, 0, data, len(atoms))
+        self.x.XFlush(self.display)
+
+    def send_client_message(self, window, message, values):
+        """Send a root-window EWMH ClientMessage, the way wmctrl does."""
+        event = _XEvent()
+        event.xclient.type = 33  # ClientMessage
+        event.xclient.send_event = 1
+        event.xclient.window = window
+        event.xclient.message_type = self.atom(message)
+        event.xclient.format = 32
+        for index, value in enumerate(values[:5]):
+            event.xclient.data.l[index] = value
+        # SubstructureRedirectMask | SubstructureNotifyMask
+        self.x.XSendEvent(self.display, self.root, 0, (1 << 20) | (1 << 19), ctypes.byref(event))
+        self.x.XFlush(self.display)
+
+    def set_wm_state(self, window, atoms, add=True):
+        """Add or remove EWMH window states, at most two per ClientMessage."""
+        for index in range(0, len(atoms), 2):
+            pair = [self.atom(value) for value in atoms[index : index + 2]]
+            if len(pair) == 1:
+                pair.append(0)
+            self.send_client_message(window, '_NET_WM_STATE', [1 if add else 0, *pair, 1])
+
+    def set_window_type(self, window, value='_NET_WM_WINDOW_TYPE_DESKTOP'):
+        self.set_atoms(window, '_NET_WM_WINDOW_TYPE', [value])
+
+    def active_window(self):
+        values = self.get(self.root, '_NET_ACTIVE_WINDOW')
+        return values[0] if values else 0
+
+    def activate_window(self, window):
+        # Source indication 2 (pager), no timestamp, no currently-active window hint.
+        self.send_client_message(window, '_NET_ACTIVE_WINDOW', [2, 0, 0, 0, 0])
+
+    def move_window(self, window, x, y):
+        self.x.XMoveWindow(self.display, window, int(x), int(y))
+        self.x.XFlush(self.display)
+
+    def move_resize_window(self, window, x, y, width, height):
+        self.x.XMoveResizeWindow(
+            self.display, window, int(x), int(y), int(width), int(height)
+        )
+        self.x.XFlush(self.display)
+

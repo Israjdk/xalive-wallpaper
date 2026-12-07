@@ -6,15 +6,22 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
-from gi.repository import Gdk, Gio, Gtk, Pango, GLib
+from gi.repository import Gdk, Gio, Gtk, Pango
 
 from core.exceptions import WorkshopAuthenticationError
 from core.i18n import tr
+from xalive_workshop import (
+    WORKSHOP_AGE_RATINGS,
+    WORKSHOP_CATEGORIES,
+    WORKSHOP_GENRE_TAGS,
+    WORKSHOP_MISC_TAGS,
+    WORKSHOP_RESOLUTIONS,
+    workshop_wallpapers,
+)
 
 WALLPAPER_ENGINE_ID = '431960'
 WORKSHOP_BROWSE_URL = 'https://steamcommunity.com/workshop/browse/'
@@ -48,6 +55,7 @@ class WorkshopTab:
 
         self._steam_web_context = None
         self._steam_cookie_manager = None
+        self._scene_thumb_lock = threading.Lock()
 
         self.widget = self._build_widget()
         self.reload_workshop()
@@ -188,34 +196,75 @@ class WorkshopTab:
         search_button.get_style_context().add_class('suggested-action')
         search_button.connect('clicked', lambda *_: self.load_steam_workshop())
         search_row.pack_start(search_button, False, False, 0)
+        self.workshop_filters_toggle = Gtk.ToggleButton(label=tr('Filtros Steam'))
+        self.workshop_filters_toggle.set_tooltip_text(
+            tr('Mostrar u ocultar filtros de Steam (resolución, categoría, género, etiquetas)')
+        )
+        self.workshop_filters_toggle.connect('toggled', self.on_workshop_filters_toggled)
+        search_row.pack_start(self.workshop_filters_toggle, False, False, 0)
+        self.workshop_clear_filters_button = Gtk.Button(label=tr('Limpiar'))
+        self.workshop_clear_filters_button.set_tooltip_text(tr('Restablecer todos los filtros'))
+        self.workshop_clear_filters_button.connect('clicked', self.on_workshop_clear_filters)
+        search_row.pack_start(self.workshop_clear_filters_button, False, False, 0)
         filters.pack_start(search_row, False, False, 0)
 
-        options_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        sort_label = Gtk.Label(label=tr('Ordenar por:'), xalign=0)
+        options_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        sort_label = Gtk.Label(label=tr('Ordenar:'), xalign=0)
         options_row.pack_start(sort_label, False, False, 0)
         self.workshop_sort_combo = Gtk.ComboBoxText()
         self.workshop_sort_combo.append('trend', tr('Tendencias'))
         self.workshop_sort_combo.append('recent', tr('M\u00e1s recientes'))
         self.workshop_sort_combo.append('popular', tr('M\u00e1s suscritos'))
+        self.workshop_sort_combo.append('updated', tr('Última actualización'))
         self.workshop_sort_combo.set_active_id('trend')
-        self.workshop_sort_combo.connect('changed', lambda *_: self.load_steam_workshop())
+        self.workshop_sort_combo.connect('changed', self.on_workshop_sort_changed)
         self.workshop_sort_combo.set_hexpand(False)
         options_row.pack_start(self.workshop_sort_combo, False, False, 0)
+
+        days_label = Gtk.Label(label=tr('Período:'), xalign=0)
+        days_label.set_margin_start(4)
+        options_row.pack_start(days_label, False, False, 0)
+        self.workshop_days_combo = Gtk.ComboBoxText()
+        self.workshop_days_combo.append('auto', tr('Auto (7d / Todo al buscar)'))
+        self.workshop_days_combo.append('-1', tr('Desde siempre'))
+        self.workshop_days_combo.append('1', tr('Hoy'))
+        self.workshop_days_combo.append('7', tr('7 días'))
+        self.workshop_days_combo.append('30', tr('30 días'))
+        self.workshop_days_combo.append('90', tr('3 meses'))
+        self.workshop_days_combo.append('180', tr('6 meses'))
+        self.workshop_days_combo.append('365', tr('1 año'))
+        self.workshop_days_combo.set_active_id('auto')
+        self.workshop_days_combo.connect('changed', lambda *_: self.load_steam_workshop())
+        options_row.pack_start(self.workshop_days_combo, False, False, 0)
 
         type_label = Gtk.Label(label=tr('Tipo:'), xalign=0)
         options_row.pack_start(type_label, False, False, 4)
         self.workshop_type_combo = Gtk.ComboBoxText()
+        self.workshop_type_combo.append('All', tr('Todos'))
         self.workshop_type_combo.append('Web', tr('Web (HTML/JS)'))
         self.workshop_type_combo.append('Video', tr('V\u00eddeos'))
         self.workshop_type_combo.append('Scene', tr('Escenas (WebGL)'))
+        self.workshop_type_combo.append('Application', tr('Aplicación'))
         self.workshop_type_combo.append('Audio', tr('Audio'))
         self.workshop_type_combo.set_active_id('Web')
         self.workshop_type_combo.set_sensitive(True)
         self.workshop_type_combo.set_visible(True)
         self.workshop_type_combo.set_hexpand(False)
-        self.workshop_type_combo.set_size_request(140, -1)
+        self.workshop_type_combo.set_size_request(135, -1)
         self.workshop_type_combo.connect('changed', lambda *_: self.load_steam_workshop())
         options_row.pack_start(self.workshop_type_combo, False, False, 0)
+
+        age_label = Gtk.Label(label=tr('Edad:'), xalign=0)
+        age_label.set_margin_start(4)
+        options_row.pack_start(age_label, False, False, 0)
+        self.workshop_age_combo = Gtk.ComboBoxText()
+        self.workshop_age_combo.append('', tr('Todas'))
+        for rating in WORKSHOP_AGE_RATINGS:
+            self.workshop_age_combo.append(rating, rating)
+        self.workshop_age_combo.set_active_id('')
+        self.workshop_age_combo.connect('changed', self.on_workshop_extra_filter_changed)
+        options_row.pack_start(self.workshop_age_combo, False, False, 0)
+
         options_row.pack_start(Gtk.Box(), True, True, 0)
         self.steam_reload_button = Gtk.Button.new_from_icon_name(
             'view-refresh-symbolic', self.Gtk.IconSize.BUTTON
@@ -231,7 +280,19 @@ class WorkshopTab:
         self.steam_account_button.hide()
         options_row.pack_start(self.steam_account_button, False, False, 0)
         filters.pack_start(options_row, False, False, 0)
+
+        self.workshop_active_chips_box = Gtk.FlowBox()
+        self.workshop_active_chips_box.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.workshop_active_chips_box.set_row_spacing(4)
+        self.workshop_active_chips_box.set_column_spacing(4)
+        self.workshop_active_chips_box.set_no_show_all(True)
+        self.workshop_active_chips_box.hide()
+        filters.pack_start(self.workshop_active_chips_box, False, False, 0)
         page.pack_start(filters, False, False, 0)
+
+        self.workshop_required_tags = set()
+        self.workshop_excluded_tags = set()
+        self.workshop_tag_buttons = {}
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -259,8 +320,15 @@ class WorkshopTab:
         results_box.pack_start(self.steam_more_button, False, False, 0)
         scroll.add(results_box)
 
-        # Add scroll to gallery box (which already has filters)
-        gallery.pack_start(scroll, True, True, 0)
+        # Add collapsible Steam filters + scroll to gallery box
+        gallery_body = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.workshop_filter_revealer = Gtk.Revealer()
+        self.workshop_filter_revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_RIGHT)
+        self.workshop_filter_revealer.set_reveal_child(False)
+        self.workshop_filter_revealer.add(self._build_steam_filter_panel())
+        gallery_body.pack_start(self.workshop_filter_revealer, False, False, 0)
+        gallery_body.pack_start(scroll, True, True, 0)
+        gallery.pack_start(gallery_body, True, True, 0)
 
         # Add gallery box to stack (not page!)
         self.steam_browse_stack.add_named(gallery, 'gallery')
@@ -439,55 +507,6 @@ class WorkshopTab:
         image.preview_iter = None
         image.queue_draw()
 
-    def on_preview_area_map(self, area):
-        self.schedule_preview_animation(area)
-
-    def on_preview_area_unmap(self, area):
-        self.stop_preview_area(area)
-
-    def stop_preview_area(self, area):
-        source = area.preview_animation_source
-        if source is not None:
-            self.GLib.source_remove(source)
-            area.preview_animation_source = None
-
-    def set_preview_animation(self, image, animation, animate=True):
-        self.stop_preview_area(image)
-        if not animate:
-            image.preview_pixbuf = animation.get_static_image()
-            image.preview_animation = None
-            image.preview_iter = None
-            image.queue_draw()
-            return
-        image.preview_pixbuf = None
-        image.preview_animation = animation
-        image.preview_iter = None
-        if animation.is_static_image():
-            image.preview_pixbuf = animation.get_static_image()
-        else:
-            image.preview_iter = animation.get_iter(None)
-            self.schedule_preview_animation(image)
-        image.queue_draw()
-
-    def set_preview_pixbuf(self, image, pixbuf):
-        self.stop_preview_area(image)
-        image.preview_pixbuf = pixbuf
-        image.preview_animation = None
-        image.preview_iter = None
-        image.queue_draw()
-
-    def on_preview_area_map(self, area):
-        self.schedule_preview_animation(area)
-
-    def on_preview_area_unmap(self, area):
-        self.stop_preview_area(area)
-
-    def stop_preview_area(self, area):
-        source = area.preview_animation_source
-        if source is not None:
-            self.GLib.source_remove(source)
-            area.preview_animation_source = None
-
     # ==================== Workshop logic ====================
 
     def connect_selection(self, callback):
@@ -528,24 +547,27 @@ class WorkshopTab:
     def reload_subscribed(self):
         for child in self.workshop_flow.get_children():
             self.workshop_flow.remove(child)
-        videos = self.workshop_videos()
+        wallpapers = workshop_wallpapers()
         favorites_only = self.preferences.data.get('workshop_favorites_only', False)
-        for video, title in videos:
-            if favorites_only and str(video) not in self.preferences.data.get('favorites', []):
+        for wallpaper_path, title, kind in wallpapers:
+            if favorites_only and str(wallpaper_path) not in self.preferences.data.get('favorites', []):
                 continue
-            self.workshop_flow.add(self.create_subscribed_card(video, title))
+            self.workshop_flow.add(self.create_subscribed_card(wallpaper_path, title, kind))
         self.workshop_flow.show_all()
 
-    def create_subscribed_card(self, video, title):
+    def create_subscribed_card(self, wallpaper_path, title, kind):
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         card.get_style_context().add_class('wallpaper-card')
         card.set_border_width(3)
-        card.video_path = str(video)
+        card.wallpaper_path = str(wallpaper_path)
+        card.wallpaper_kind = kind
 
         image = self.create_preview_area(120, 90)
         card.pack_start(image, False, False, 0)
 
-        title_label = Gtk.Label(label=title)
+        type_labels = {'video': 'Vídeo', 'web': 'Web', 'scene': 'Escena'}
+        display_title = f'{title}\n[{type_labels.get(kind, kind)}]'
+        title_label = Gtk.Label(label=display_title)
         title_label.set_max_width_chars(22)
         title_label.set_ellipsize(Pango.EllipsizeMode.END)
         title_label.set_tooltip_text(title)
@@ -556,18 +578,23 @@ class WorkshopTab:
         fav_button = Gtk.ToggleButton()
         fav_image = self.Gtk.Image.new_from_icon_name(
             'emblem-favorite-symbolic'
-            if str(video) in self.preferences.data.get('favorites', [])
+            if str(wallpaper_path) in self.preferences.data.get('favorites', [])
             else 'non-starred-symbolic',
             self.Gtk.IconSize.BUTTON,
         )
         fav_button.set_image(fav_image)
-        fav_button.set_active(str(video) in self.preferences.data.get('favorites', []))
-        fav_button.connect('toggled', self.on_favorite_toggled, str(video))
+        fav_button.set_active(str(wallpaper_path) in self.preferences.data.get('favorites', []))
+        fav_button.connect('toggled', self.on_favorite_toggled, str(wallpaper_path))
         row.pack_start(fav_button, False, False, 0)
         card.pack_start(row, False, False, 0)
 
-        # Load thumbnail from video
-        self.load_video_thumbnail(image, video)
+        # Load thumbnail based on type
+        if kind == 'video':
+            self.load_video_thumbnail(image, wallpaper_path)
+        elif kind == 'web':
+            self.load_web_thumbnail(image, wallpaper_path)
+        elif kind == 'scene':
+            self.load_scene_thumbnail(image, wallpaper_path)
 
         return card
 
@@ -618,7 +645,115 @@ class WorkshopTab:
         except Exception:
             pass
 
-    def on_library_selected(self, flow):
+    def load_web_thumbnail(self, image, wallpaper_path):
+        """Load thumbnail for web wallpaper (HTML)."""
+        wallpaper_dir = Path(wallpaper_path).parent
+        # Look for common thumbnail files
+        for thumb_name in ['thumbnail.png', 'preview.png', 'thumb.png', 'cover.png']:
+            thumb_path = wallpaper_dir / thumb_name
+            if thumb_path.exists():
+                try:
+                    pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        str(thumb_path), 120, 90, True
+                    )
+                    self.set_preview_pixbuf(image, pixbuf)
+                    return
+                except Exception:
+                    pass
+        # No thumbnail found, leave empty (will show blank)
+        # The "[Web]" label in the title identifies it
+        pass
+
+    def load_scene_thumbnail(self, image, wallpaper_path):
+        """Load thumbnail for scene wallpaper using linux-wallpaperengine --screenshot."""
+        wallpaper_dir = Path(wallpaper_path).parent
+        # Look for existing thumbnail
+        for thumb_name in ['thumbnail.png', 'preview.png', 'thumb.png', 'cover.png', 'scene.png']:
+            thumb_path = wallpaper_dir / thumb_name
+            if thumb_path.exists():
+                try:
+                    pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                        str(thumb_path), 120, 90, True
+                    )
+                    self.set_preview_pixbuf(image, pixbuf)
+                    return
+                except Exception:
+                    pass
+        # Generate thumbnail using linux-wallpaperengine
+        threading.Thread(
+            target=self.generate_scene_thumbnail, args=(image, wallpaper_dir), daemon=True
+        ).start()
+
+    def generate_scene_thumbnail(self, image, wallpaper_dir):
+        try:
+            thumb_path = wallpaper_dir / 'thumbnail.png'
+            assets_dir = self.get_assets_dir()
+            # Serialize scene thumbnail generation to avoid multiple
+            # linux-wallpaperengine processes running simultaneously.
+            if not self._scene_thumb_lock.acquire(blocking=False):
+                return
+            try:
+                output_name = self.get_primary_output_name()
+                if output_name:
+                    # Use --screen-root (renders to root window, invisible) instead of --window
+                    cmd = [
+                        'linux-wallpaperengine',
+                        '--scaling', 'fill',
+                        '--screenshot', str(thumb_path),
+                        '--screenshot-delay', '2',
+                        '--assets-dir', assets_dir,
+                        '--screen-root', output_name,
+                        '--silent',
+                        str(wallpaper_dir),
+                    ]
+                else:
+                    # Fallback to off-screen window if output detection fails
+                    cmd = [
+                        'linux-wallpaperengine',
+                        '--scaling', 'fill',
+                        '--screenshot', str(thumb_path),
+                        '--screenshot-delay', '2',
+                        '--assets-dir', assets_dir,
+                        '--window', '5000x5000x320x240',
+                        '--silent',
+                        str(wallpaper_dir),
+                    ]
+                # Reduced timeout: 30s should be enough for a screenshot
+                subprocess.run(cmd, capture_output=True, timeout=30)
+                if thumb_path.exists():
+                    self.GLib.idle_add(self.set_thumbnail_from_file, image, thumb_path)
+            finally:
+                self._scene_thumb_lock.release()
+        except Exception:
+            pass
+
+    def get_primary_output_name(self):
+        """Get the XRandR output name (e.g., 'HDMI-1') of the primary monitor.
+        Returns None if detection fails."""
+        try:
+            output = subprocess.run(
+                ['xrandr', '--query'],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout
+            for line in output.splitlines():
+                # Look for "HDMI-1 connected 1366x768+0+0" or similar
+                if ' connected ' in line and '+' in line:
+                    name = line.split()[0]
+                    if name and not name.startswith(' ') and name != 'connected':
+                        return name
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return None
+
+    def get_assets_dir(self):
+        """Get Wallpaper Engine assets directory."""
+        for lib in self.steam_libraries():
+            assets = lib / 'steamapps' / 'common' / 'wallpaper_engine' / 'assets'
+            if assets.is_dir():
+                return str(assets)
+        return ''
         selected = flow.get_selected_children()
         if selected:
             card = selected[0].get_child()
@@ -766,7 +901,7 @@ class WorkshopTab:
         try:
             import gi
             gi.require_version('WebKit2', '4.1')
-            from gi.repository import WebKit2, GLib
+            from gi.repository import GLib, WebKit2
             
             # Create a WebContext for Steam
             data_dir = Path(
@@ -837,6 +972,195 @@ class WorkshopTab:
         self.steam_session_checked = False
         self.steam_browse_stack.set_visible_child_name('signed-out')
 
+    def _build_steam_filter_panel(self):
+        panel_scroll = Gtk.ScrolledWindow()
+        panel_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        panel_scroll.set_size_request(235, -1)
+        panel_scroll.get_style_context().add_class('workshop-filter-panel')
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(4)
+
+        res_title = Gtk.Label(label=tr('RESOLUCIÓN'), xalign=0)
+        res_title.get_style_context().add_class('section-title')
+        box.pack_start(res_title, False, False, 0)
+        self.workshop_resolution_combo = Gtk.ComboBoxText()
+        self.workshop_resolution_combo.append('', tr('<ninguna seleccionada>'))
+        for res in WORKSHOP_RESOLUTIONS:
+            self.workshop_resolution_combo.append(res, res)
+        self.workshop_resolution_combo.set_active_id('')
+        self.workshop_resolution_combo.connect('changed', self.on_workshop_extra_filter_changed)
+        box.pack_start(self.workshop_resolution_combo, False, False, 0)
+
+        cat_title = Gtk.Label(label=tr('CATEGORÍA'), xalign=0)
+        cat_title.get_style_context().add_class('section-title')
+        cat_title.set_margin_top(4)
+        box.pack_start(cat_title, False, False, 0)
+        self.workshop_category_combo = Gtk.ComboBoxText()
+        self.workshop_category_combo.append('', tr('<ninguna seleccionada>'))
+        for category in WORKSHOP_CATEGORIES:
+            self.workshop_category_combo.append(category, category)
+        self.workshop_category_combo.set_active_id('')
+        self.workshop_category_combo.connect('changed', self.on_workshop_extra_filter_changed)
+        box.pack_start(self.workshop_category_combo, False, False, 0)
+
+        self._append_tag_filter_section(box, tr('MISCELÁNEOS'), WORKSHOP_MISC_TAGS)
+        self._append_tag_filter_section(box, tr('GÉNERO'), WORKSHOP_GENRE_TAGS)
+
+        panel_scroll.add(box)
+        return panel_scroll
+
+    def _append_tag_filter_section(self, container, heading, tags):
+        title = Gtk.Label(label=heading, xalign=0)
+        title.get_style_context().add_class('section-title')
+        title.set_margin_top(6)
+        container.pack_start(title, False, False, 0)
+        for tag in tags:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            inc_btn = Gtk.Button(label='+')
+            inc_btn.set_tooltip_text(tr('Incluir etiqueta: {tag}', tag=tag))
+            inc_btn.get_style_context().add_class('tag-toggle')
+            inc_btn.get_style_context().add_class('tag-include')
+            inc_btn.connect('clicked', self.on_workshop_tag_clicked, tag, True)
+            exc_btn = Gtk.Button(label='-')
+            exc_btn.set_tooltip_text(tr('Excluir etiqueta: {tag}', tag=tag))
+            exc_btn.get_style_context().add_class('tag-toggle')
+            exc_btn.get_style_context().add_class('tag-exclude')
+            exc_btn.connect('clicked', self.on_workshop_tag_clicked, tag, False)
+            label = Gtk.Label(label=tag, xalign=0)
+            label.set_ellipsize(self.Pango.EllipsizeMode.END)
+            row.pack_start(inc_btn, False, False, 0)
+            row.pack_start(exc_btn, False, False, 0)
+            row.pack_start(label, True, True, 0)
+            container.pack_start(row, False, False, 0)
+            self.workshop_tag_buttons[tag] = (inc_btn, exc_btn)
+
+    def on_workshop_filters_toggled(self, button):
+        if hasattr(self, 'workshop_filter_revealer'):
+            self.workshop_filter_revealer.set_reveal_child(button.get_active())
+
+    def on_workshop_sort_changed(self, _combo):
+        sort = self.workshop_sort_combo.get_active_id() or 'trend'
+        if hasattr(self, 'workshop_days_combo'):
+            self.workshop_days_combo.set_sensitive(sort == 'trend')
+        self.load_steam_workshop()
+
+    def on_workshop_extra_filter_changed(self, _widget):
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
+    def on_workshop_tag_clicked(self, _button, tag, include):
+        if include:
+            if tag in self.workshop_required_tags:
+                self.workshop_required_tags.remove(tag)
+            else:
+                self.workshop_required_tags.add(tag)
+                self.workshop_excluded_tags.discard(tag)
+        else:
+            if tag in self.workshop_excluded_tags:
+                self.workshop_excluded_tags.remove(tag)
+            else:
+                self.workshop_excluded_tags.add(tag)
+                self.workshop_required_tags.discard(tag)
+        self._sync_workshop_tag_buttons()
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
+    def on_workshop_clear_filters(self, _button=None):
+        self.workshop_entry.set_text('')
+        self.workshop_sort_combo.set_active_id('trend')
+        if hasattr(self, 'workshop_days_combo'):
+            self.workshop_days_combo.set_active_id('auto')
+            self.workshop_days_combo.set_sensitive(True)
+        self.workshop_type_combo.set_active_id('Web')
+        if hasattr(self, 'workshop_age_combo'):
+            self.workshop_age_combo.set_active_id('')
+        if hasattr(self, 'workshop_resolution_combo'):
+            self.workshop_resolution_combo.set_active_id('')
+        if hasattr(self, 'workshop_category_combo'):
+            self.workshop_category_combo.set_active_id('')
+        self.workshop_required_tags.clear()
+        self.workshop_excluded_tags.clear()
+        self._sync_workshop_tag_buttons()
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
+    def _sync_workshop_tag_buttons(self):
+        for tag, (inc_btn, exc_btn) in getattr(self, 'workshop_tag_buttons', {}).items():
+            inc_ctx = inc_btn.get_style_context()
+            exc_ctx = exc_btn.get_style_context()
+            if tag in self.workshop_required_tags:
+                inc_ctx.add_class('tag-active')
+            else:
+                inc_ctx.remove_class('tag-active')
+            if tag in self.workshop_excluded_tags:
+                exc_ctx.add_class('tag-active')
+            else:
+                exc_ctx.remove_class('tag-active')
+
+    def _collect_workshop_tag_filters(self):
+        required = []
+        age_combo = getattr(self, 'workshop_age_combo', None)
+        if age_combo is not None and age_combo.get_active_id():
+            required.append(age_combo.get_active_id())
+        res_combo = getattr(self, 'workshop_resolution_combo', None)
+        if res_combo is not None and res_combo.get_active_id():
+            required.append(res_combo.get_active_id())
+        cat_combo = getattr(self, 'workshop_category_combo', None)
+        if cat_combo is not None and cat_combo.get_active_id():
+            required.append(cat_combo.get_active_id())
+        for tag in sorted(getattr(self, 'workshop_required_tags', ())):
+            if tag not in required:
+                required.append(tag)
+        excluded = sorted(getattr(self, 'workshop_excluded_tags', ()))
+        return required, excluded
+
+    def _refresh_workshop_filter_chips(self):
+        chips_box = getattr(self, 'workshop_active_chips_box', None)
+        if chips_box is None:
+            return
+        for child in chips_box.get_children():
+            chips_box.remove(child)
+        required, excluded = self._collect_workshop_tag_filters()
+        for tag in required:
+            chip = Gtk.Button(label=f'+ {tag} ×')
+            chip.get_style_context().add_class('filter-chip')
+            chip.connect('clicked', self._remove_workshop_filter_chip, tag, True)
+            chips_box.add(chip)
+        for tag in excluded:
+            chip = Gtk.Button(label=f'- {tag} ×')
+            chip.get_style_context().add_class('filter-chip')
+            chip.connect('clicked', self._remove_workshop_filter_chip, tag, False)
+            chips_box.add(chip)
+        if required or excluded:
+            chips_box.show_all()
+        else:
+            chips_box.hide()
+
+    def _remove_workshop_filter_chip(self, _button, tag, include):
+        if include:
+            if getattr(self, 'workshop_age_combo', None) and self.workshop_age_combo.get_active_id() == tag:
+                self.workshop_age_combo.set_active_id('')
+                return
+            if (
+                getattr(self, 'workshop_resolution_combo', None)
+                and self.workshop_resolution_combo.get_active_id() == tag
+            ):
+                self.workshop_resolution_combo.set_active_id('')
+                return
+            if (
+                getattr(self, 'workshop_category_combo', None)
+                and self.workshop_category_combo.get_active_id() == tag
+            ):
+                self.workshop_category_combo.set_active_id('')
+                return
+            self.workshop_required_tags.discard(tag)
+        else:
+            self.workshop_excluded_tags.discard(tag)
+        self._sync_workshop_tag_buttons()
+        self._refresh_workshop_filter_chips()
+        self.load_steam_workshop()
+
     def load_steam_workshop(self, page=1):
         self.steam_result_page = page
         if page == 1:
@@ -850,7 +1174,7 @@ class WorkshopTab:
         def work():
             try:
                 # Use real Steam Workshop API via SteamWebWallpaperSource
-                from sources.steamweb import SteamWebWallpaperSource, steam_cookie_header
+                from sources.steamweb import SteamWebWallpaperSource
                 source = SteamWebWallpaperSource()
                 
                 # Build cookies dict from stored cookies
@@ -864,9 +1188,20 @@ class WorkshopTab:
                 query = self.workshop_entry.get_text().strip() if hasattr(self, 'workshop_entry') else ''
                 sort = self.workshop_sort_combo.get_active_id() if hasattr(self, 'workshop_sort_combo') else 'trend'
                 wallpaper_type = self.workshop_type_combo.get_active_id() if hasattr(self, 'workshop_type_combo') else 'Web'
+                days = self.workshop_days_combo.get_active_id() if hasattr(self, 'workshop_days_combo') else 'auto'
+                required_tags, excluded_tags = self._collect_workshop_tag_filters()
                 self._current_wallpaper_type = wallpaper_type
-                
-                items = source.search(query, page, sort, wallpaper_type=wallpaper_type, cookies=cookies if cookies else None)
+
+                items = source.search(
+                    query,
+                    page,
+                    sort,
+                    wallpaper_type=wallpaper_type,
+                    cookies=cookies if cookies else None,
+                    days=days or 'auto',
+                    required_tags=required_tags or None,
+                    excluded_tags=excluded_tags or None,
+                )
                 
                 # Add extra fields expected by UI
                 for item in items:
@@ -1082,7 +1417,10 @@ class WorkshopTab:
 
         def work():
             try:
-                from sources.steamweb import subscribe_workshop_item, launch_wallpaper_engine_for_workshop
+                from sources.steamweb import (
+                    launch_wallpaper_engine_for_workshop,
+                    subscribe_workshop_item,
+                )
                 subscribe_workshop_item(item_id, self.steam_cookies)
                 launch_wallpaper_engine_for_workshop()
                 self.GLib.idle_add(self.on_subscribe_done, button, item, None)

@@ -248,6 +248,35 @@ class MainWindow:
                 border-radius: 12px;
                 padding: 6px;
             }
+            window.xalive-window .workshop-filter-panel {
+                background-color: #101012;
+                border: 1px solid #28282e;
+                border-radius: 12px;
+                padding: 8px;
+            }
+            window.xalive-window button.tag-toggle {
+                min-width: 24px;
+                min-height: 22px;
+                padding: 1px 6px;
+                font-size: 0.85em;
+            }
+            window.xalive-window button.tag-include.tag-active {
+                background-color: #2d6a4f;
+                border-color: #52b788;
+                color: #ffffff;
+            }
+            window.xalive-window button.tag-exclude.tag-active {
+                background-color: #7f1d1d;
+                border-color: #ef4444;
+                color: #ffffff;
+            }
+            window.xalive-window button.filter-chip {
+                padding: 2px 8px;
+                font-size: 0.85em;
+                border-radius: 10px;
+                background-color: #1f1f26;
+                border: 1px solid #3c3c4a;
+            }
             window.xalive-window .workshop-webview-frame {
                 background-color: #101012;
                 border: 1px solid #28282e;
@@ -519,7 +548,7 @@ class MainWindow:
         menu.popdown()
 
     def on_main_page(self, stack, _param):
-        page = stack.get_visible_child()
+        stack.get_visible_child()
         active_page = stack.get_visible_child_name()
         for page_name, button in self.main_nav_buttons.items():
             style = button.get_style_context()

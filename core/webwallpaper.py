@@ -59,6 +59,11 @@ VIDEO_LOOP_SCRIPT = r"""
 
     video.__xaliveNaturalLoop = true;
 
+    // Remove autoplay attribute to prevent WebKit from trying to autoplay and blocking.
+    if (video.hasAttribute('autoplay')) {
+      video.removeAttribute('autoplay');
+    }
+
     // Native looping uses a GStreamer segment seek. With some WebM files that
     // seek happens several seconds before duration, repeatedly discarding the
     // rest of the video. A flushed seek after EOS plays the complete file.
@@ -69,11 +74,32 @@ VIDEO_LOOP_SCRIPT = r"""
       video.currentTime = 0;
       var playback = video.play();
       if (playback && playback.catch) {
-        playback.catch(function () {});
+        playback.catch(function () {
+          // Retry once after a short delay if play was blocked.
+          setTimeout(function () {
+            var retry = video.play();
+            if (retry && retry.catch) {
+              retry.catch(function () {});
+            }
+          }, 250);
+        });
       }
     }
     video.loop = false;
     video.addEventListener('ended', restart);
+
+    // Force play immediately in case autoplay was blocked.
+    var playback = video.play();
+    if (playback && playback.catch) {
+      playback.catch(function () {
+        setTimeout(function () {
+          var retry = video.play();
+          if (retry && retry.catch) {
+            retry.catch(function () {});
+          }
+        }, 250);
+      });
+    }
 
   }
 
@@ -86,10 +112,27 @@ VIDEO_LOOP_SCRIPT = r"""
     }
   }
 
+  function forcePlayAll() {
+    // Force play on all muted videos with loop, regardless of fullscreen check.
+    var videos = document.querySelectorAll('video[loop][muted]');
+    for (var index = 0; index < videos.length; index++) {
+      if (!videos[index].__xaliveNaturalLoop) {
+        setup(videos[index]);
+      }
+    }
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', scan);
+    document.addEventListener('DOMContentLoaded', function () {
+      scan();
+      // Additional force play after a short delay to handle late-loading videos.
+      setTimeout(forcePlayAll, 500);
+      setTimeout(forcePlayAll, 2000);
+    });
   } else {
     scan();
+    setTimeout(forcePlayAll, 500);
+    setTimeout(forcePlayAll, 2000);
   }
   new MutationObserver(scan).observe(document.documentElement, {
     childList: true,

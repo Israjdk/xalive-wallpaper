@@ -32,8 +32,72 @@ STEAM_ROOTS = (
 extra_roots: list[str] = []
 MOUNT_PARENTS = ('/media', '/run/media', '/mnt')
 LIBRARY_NAMES = ('', 'SteamLibrary', 'Steam', 'steam', 'Games', 'games')
-WORKSHOP_SORTS = {'trend': 'trend', 'recent': 'mostrecent', 'popular': 'totaluniquesubscribers'}
-WORKSHOP_TYPES = {'Video': 'Video', 'Web': 'Web', 'Scene': 'Scene'}
+WORKSHOP_SORTS = {
+    'trend': 'trend',
+    'recent': 'mostrecent',
+    'popular': 'totaluniquesubscribers',
+    'updated': 'lastupdated',
+}
+WORKSHOP_DAYS = ('auto', '-1', '1', '7', '30', '90', '180', '365')
+WORKSHOP_TYPES = {
+    '': None,
+    'All': None,
+    'Video': 'Video',
+    'Web': 'Web',
+    'Scene': 'Scene',
+    'Application': 'Application',
+}
+WORKSHOP_AGE_RATINGS = ('Everyone', 'Questionable', 'Mature')
+WORKSHOP_RESOLUTIONS = (
+    '1920 x 1080',
+    '2560 x 1440',
+    '3840 x 2160',
+    '1280 x 720',
+    '3440 x 1440',
+    'Dual Monitor',
+    'Triple Monitor',
+    'Portrait',
+)
+WORKSHOP_CATEGORIES = ('Wallpaper', 'Preset')
+WORKSHOP_MISC_TAGS = (
+    'Approved',
+    'Audio responsive',
+    '3D',
+    'Customizable',
+    'Puppet Warp',
+    'HDR',
+    'Media Integration',
+    'User Shortcut',
+    'Video Texture',
+    'Asset Pack',
+)
+WORKSHOP_GENRE_TAGS = (
+    'Abstract',
+    'Animal',
+    'Anime',
+    'Cartoon',
+    'CGI',
+    'Cyberpunk',
+    'Fantasy',
+    'Game',
+    'Girls',
+    'Guys',
+    'Landscape',
+    'Medieval',
+    'Memes',
+    'MMD',
+    'Music',
+    'Nature',
+    'Pixel art',
+    'Relaxing',
+    'Retro',
+    'Sci-Fi',
+    'Sports',
+    'Technology',
+    'Television',
+    'Vehicle',
+    'Unspecified',
+)
 # project.json "type" values that can be detected once Steam downloads an item.
 INSTALLED_ITEM_TYPES = {'video': 'video', 'web': 'web', 'html': 'web', 'scene': 'scene'}
 USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) Xalive/1.0'
@@ -152,9 +216,9 @@ def clear_steam_session_id(path):
 
 def parse_workshop_browse_response(page, wallpaper_type='Video'):
     """Read native Workshop cards from Steam's server-rendered page data."""
-    selected_type = WORKSHOP_TYPES.get(wallpaper_type)
-    if selected_type is None:
+    if wallpaper_type not in WORKSHOP_TYPES:
         raise ValueError('Invalid Steam Workshop type')
+    selected_type = WORKSHOP_TYPES[wallpaper_type]
     script = None
     for match in re.finditer(r'<script\b([^>]*)>(.*?)</script\s*>', page, re.I | re.S):
         if re.search(r'\bid=["\']valve-ssr-data["\']', match.group(1), re.I):
@@ -206,10 +270,15 @@ def parse_workshop_browse_response(page, wallpaper_type='Video'):
         if not isinstance(item, dict):
             continue
         tags = item.get('tags', [])
-        if not isinstance(tags, list) or not any(
-            isinstance(tag, dict) and tag.get('tag') == selected_type for tag in tags
+        if selected_type is not None and (
+            not isinstance(tags, list)
+            or not any(
+                isinstance(tag, dict) and tag.get('tag') == selected_type for tag in tags
+            )
         ):
             continue
+        if not isinstance(tags, list):
+            tags = []
         item_id = str(item.get('publishedfileid', ''))
         preview = item.get('preview_url', '')
         preview_host = urlsplit(preview).hostname if isinstance(preview, str) else None
@@ -244,24 +313,67 @@ def parse_workshop_browse_response(page, wallpaper_type='Video'):
     return {'items': items, 'total': total, 'pages': pages}
 
 
-def search_workshop(query='', sort='trend', page=1, cookies=None, wallpaper_type='Video'):
+def _clean_tag_list(tags):
+    if not tags:
+        return []
+    cleaned = []
+    for tag in tags:
+        if isinstance(tag, str):
+            text = tag.strip()[:80]
+            if text and text not in cleaned:
+                cleaned.append(text)
+    return cleaned
+
+
+def search_workshop(
+    query='',
+    sort='trend',
+    page=1,
+    cookies=None,
+    wallpaper_type='Video',
+    *,
+    days='auto',
+    required_tags=None,
+    excluded_tags=None,
+):
     """Fetch one authenticated Workshop page without rendering the Steam website."""
     if not isinstance(page, int) or page < 1 or page > 1000:
         raise ValueError('Invalid Steam Workshop page')
-    selected_type = WORKSHOP_TYPES.get(wallpaper_type)
-    if selected_type is None:
+    if wallpaper_type not in WORKSHOP_TYPES:
         raise ValueError('Invalid Steam Workshop type')
+    selected_type = WORKSHOP_TYPES[wallpaper_type]
+    days_str = str(days) if days is not None else 'auto'
+    if days_str not in WORKSHOP_DAYS:
+        raise ValueError('Invalid Steam Workshop days filter')
     cookie_header = steam_login_cookie_header(cookies or {})
-    params = {
-        'appid': WALLPAPER_ENGINE_ID,
-        'browsesort': WORKSHOP_SORTS.get(sort, WORKSHOP_SORTS['trend']),
-        'section': 'readytouseitems',
-        'p': str(page),
-        'l': 'english',
-        'requiredtags[]': selected_type,
-    }
-    if query.strip():
-        params['searchtext'] = query.strip()[:100]
+    browsesort = WORKSHOP_SORTS.get(sort, WORKSHOP_SORTS['trend'])
+    clean_query = query.strip()[:100]
+    params = [
+        ('appid', WALLPAPER_ENGINE_ID),
+        ('browsesort', browsesort),
+        ('section', 'readytouseitems'),
+        ('p', str(page)),
+        ('numperpage', '30'),
+        ('l', 'english'),
+    ]
+    if browsesort == 'trend':
+        # Without `days`, Steam defaults to 7 days, which hides older items when searching.
+        effective_days = ('-1' if clean_query else '7') if days_str == 'auto' else days_str
+        params.append(('days', effective_days))
+    if clean_query:
+        params.append(('searchtext', clean_query))
+    all_required = []
+    if selected_type is not None:
+        all_required.append(selected_type)
+    for tag in _clean_tag_list(required_tags):
+        if tag not in all_required:
+            all_required.append(tag)
+    params.extend(('requiredtags[]', tag) for tag in all_required)
+    params.extend(
+        ('excludedtags[]', tag)
+        for tag in _clean_tag_list(excluded_tags)
+        if tag not in all_required
+    )
     url = WORKSHOP_BROWSE_URL + '?' + urllib.parse.urlencode(params)
     request = urllib.request.Request(
         url, headers={'User-Agent': USER_AGENT, 'Accept': 'text/html', 'Cookie': cookie_header}
@@ -278,7 +390,7 @@ def search_workshop(query='', sort='trend', page=1, cookies=None, wallpaper_type
     if len(body) > 5 * 1024 * 1024:
         raise ValueError('Steam Workshop response is too large')
     result = parse_workshop_browse_response(
-        body.decode('utf-8', 'replace'), wallpaper_type=selected_type
+        body.decode('utf-8', 'replace'), wallpaper_type=wallpaper_type
     )
     if session_id:
         result['sessionid'] = session_id
@@ -518,10 +630,32 @@ def workshop_wallpapers():
             name = project.get('file')
             if not isinstance(name, str) or not name:
                 continue
+            folder_resolved = folder.resolve()
             wallpaper = (folder / name).resolve()
             # Never follow a "file" entry that points outside its own item folder.
-            if folder.resolve() not in wallpaper.parents or not wallpaper.is_file():
+            if folder_resolved not in wallpaper.parents:
                 continue
+            if not wallpaper.is_file():
+                # Packed Wallpaper Engine scenes often reference "scene.json" in
+                # project.json while the actual archive on disk is "scene.pkg".
+                if kind == 'scene':
+                    pkg = next(
+                        (
+                            candidate
+                            for candidate in (
+                                folder / 'scene.pkg',
+                                folder / 'gifscene.pkg',
+                                *sorted(folder.glob('*.pkg')),
+                            )
+                            if candidate.is_file()
+                        ),
+                        None,
+                    )
+                    if pkg is None:
+                        continue
+                    wallpaper = pkg.resolve()
+                else:
+                    continue
             title = project.get('title')
             found.append(
                 (title if isinstance(title, str) and title else folder.name, wallpaper, kind)
@@ -592,6 +726,33 @@ def wallpaper_engine_installed():
         (library / 'steamapps' / f'appmanifest_{WALLPAPER_ENGINE_ID}.acf').is_file()
         for library in steam_libraries()
     )
+
+
+def wallpaper_engine_assets_dir():
+    """Return Wallpaper Engine's ``assets`` folder in a detected Steam library.
+
+    linux-wallpaperengine needs this folder to render Scene wallpapers and it
+    only auto-detects a handful of Steam install locations. Wallpaper Engine is
+    often installed on a secondary library (for example ``/mnt/.../SteamLibrary``)
+    that the renderer never scans, so we locate it ourselves and pass it with
+    ``--assets-dir``.
+    """
+    for library in steam_libraries():
+        steamapps = library / 'steamapps'
+        acf = steamapps / f'appmanifest_{WALLPAPER_ENGINE_ID}.acf'
+        if not acf.is_file():
+            continue
+        installdir = 'wallpaper_engine'
+        try:
+            match = re.search(r'"installdir"\s+"([^"]+)"', acf.read_text(errors='replace'))
+        except OSError:
+            match = None
+        if match:
+            installdir = match.group(1)
+        assets = steamapps / 'common' / installdir / 'assets'
+        if assets.is_dir() and (assets / 'shaders').is_dir():
+            return assets
+    return None
 
 
 def open_wallpaper_engine_install():

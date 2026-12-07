@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Test script to launch a web wallpaper using WebKitGTK."""
 
+# ruff: noqa
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')

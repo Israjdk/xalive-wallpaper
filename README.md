@@ -1,113 +1,136 @@
 # Xalive Wallpaper
 
-A small, native Linux live-wallpaper app for X11 desktops such as XFCE.
-It uses GTK 3 for the interface, [mpv](https://mpv.io/) for video wallpapers,
-and WebKitGTK for interactive HTML/Web wallpapers. It does not require Flatpak.
+A native Linux live-wallpaper application for X11 desktops (XFCE, MATE, etc.). It uses **GTK 3** for the interface, **[mpv](https://mpv.io/)** for video wallpapers, and **WebKitGTK** for interactive HTML/Web wallpapers. No Flatpak required.
 
-The interface is a dark, sidebar-based window with five sections: **Library**,
-**Workshop**, **Settings**, **Download** and a **Browser**. Everything is
-translated into Spanish and English.
+The interface is a dark, sidebar-based window with five sections: **Library**, **Workshop**, **Settings**, **Download**, and a **Browser**. Everything is translated into Spanish and English.
 
-> **Note:** this project was made with AI assistance (GitHub Copilot). It
-> started as a personal experiment: I didn't want to use Hidamari or other
-> existing programs, so I asked an AI to build one. It is provided as-is and may
-> contain bugs. If you find one, feel free to fix it: the application uses a
-> modular interface (`ui/`), runtime logic (`core/`), wallpaper sources
-> (`sources/`) and system integration (`system/`), with `xalive_new.py` as the
-> entry point. The monolithic `xalive.py` remains as a fallback. Pull requests
-> are welcome.
+> **Note:** This project was made with AI assistance (GitHub Copilot). It started as a personal experiment—I didn't want to use Hidamari or other existing programs, so I asked an AI to build one. It is provided as-is and may contain bugs. If you find one, feel free to fix it: the application uses a modular interface (`ui/`), runtime logic (`core/`), wallpaper sources (`sources/`) and system integration (`system/`), with `xalive_new.py` as the entry point. The monolithic `xalive.py` remains as a fallback. Pull requests are welcome.
 
-Short clips recorded on the real desktop (no audio, some sped up). The
-wallpapers are third-party artwork used only to demonstrate the app; they are
-not included in this repository.
+---
 
-**Opening Xalive** — the wallpaper keeps playing and the desktop icons stay in place:
+## 🎬 Showcase
 
-![Opening Xalive](docs/videos/abrir-xalive.gif)
+### New Interface
+![New Interface](docs/media/new-interfaz.png)
+*Dark sidebar-based window with wallpaper preview panel and previous/next controls.*
 
-**Changing the wallpaper** — picking another video and switching to it:
+### Interface Configuration
+![Interface Configuration](docs/media/new-interfaz-config.png)
+*Settings panel showing playback options, desktop icons, virtual desktops, monitors, and cache management.*
 
-![Changing the wallpaper](docs/videos/cambiar-wallpaper.gif)
+### Escenes Wallpaper (Video Scenes)
+![Escenes Wallpaper](docs/media/escenes-wallpaper.mp4)
+*Video wallpaper scenes rendered via mpv with hardware decoding and crossfade transitions.*
 
-**One wallpaper per virtual desktop** — each workspace remembers its wallpaper and crossfades on switch:
+### Web Desktop (HTML/JS Wallpapers)
+![Web Desktop](docs/media/escritorio-web.mp4)
+*Interactive HTML/JavaScript wallpapers running via WebKitGTK with full JavaScript, audio, and interaction support.*
 
-![Virtual desktops](docs/videos/escritorios-virtuales.gif)
+### Filters & Effects
+![Filters](docs/media/filtros.mp4)
+*Visual filters and effects applied to wallpapers.*
 
-**Download sources** — MoeWalls, MotionBGs and Internet Archive:
+### Smooth Transitions
+![Smooth Transition](docs/media/smooth-transition.mp4)
+*Crossfade transitions between wallpapers and virtual desktop switching.*
 
-![Download sources](docs/videos/fuentes-de-descarga.gif)
+### Workshop Subscription
+![Workshop Subscription](docs/media/suscribirse.mp4)
+*Steam Workshop integration with QR code sign-in, subscribe, and animated previews.*
 
-**Steam Workshop** — sign in with Steam's QR code and subscribe to Wallpaper
-Engine wallpapers:
+### Video Preview
+![Video Preview](docs/media/vista-previa.mp4)
+*Animated thumbnail previews in the library and workshop tabs.*
 
-![Workshop](docs/videos/workshop-suscribir-en-steam.gif)
+---
 
-## What's new in 1.3.0
+## 🆕 What's New in 1.3.0
 
-### HTML and interactive wallpapers
+### Linux Wallpaper Engine as Renderer for Wallpaper Scenes
+Xalive now integrates with **linux-wallpaper-engine** as an alternative renderer for Wallpaper Engine scenes. This allows you to use the upstream Wallpaper Engine Linux runtime directly for maximum compatibility with complex scenes (shaders, particles, audio-reactive effects, etc.).
 
-- Wallpaper Engine **Web/HTML** items can run alongside native video wallpapers,
-  including JavaScript, audio, and interactive controls.
-- Switching workspaces hides and mutes a web wallpaper instead of destroying it.
-  Returning restores the same page, media position, and interactive state when
-  **Continue playback on desktop switch** is enabled.
-- Background videos play their complete duration before looping, including WebM
-  files affected by WebKitGTK/GStreamer's premature native-loop seeks.
+- **Dual renderer mode**: Choose between Xalive's native WebKitGTK renderer or linux-wallpaper-engine for Workshop items
+- **Scene fidelity**: linux-wallpaper-engine handles advanced Wallpaper Engine features that WebKitGTK cannot (custom shaders, compute shaders, advanced particle systems)
+- **Seamless switching**: Toggle renderers per-wallpaper from the Workshop tab
+- **Shared subscriptions**: Both renderers use the same Steam Workshop subscription cache
 
-### New dark interface
+> **Note:** linux-wallpaper-engine must be installed separately (`pip install linux-wallpaper-engine` or via your distribution's package manager). Xalive detects it automatically.
 
-- A redesigned, dark, sidebar-based window with a selected-wallpaper preview
-  panel and previous/next controls. The code is organized into a modular `ui/`
-  package (library, workshop, browser and settings tabs).
+### How Web Wallpapers Work (WebKitGTK Renderer)
+Xalive's built-in **WebKitGTK renderer** runs HTML/CSS/JavaScript wallpapers natively on X11:
 
-### Release improvements
+1. **Offscreen rendering**: WebKitGTK renders the page to an X11 window using a transparent RGBA visual
+2. **Full JavaScript support**: ES6+, WebGL, Web Audio API, Canvas, Web Workers
+3. **Video loop fix**: Custom userscript detects fullscreen `<video loop>` elements and restarts them on the real `ended` event (fixes WebKitGTK/GStreamer premature seeks on WebM)
+4. **Workspace persistence**: Switching virtual desktops **hides and mutes** the webview instead of destroying it. Returning restores the exact same page, media position, JavaScript state, and interaction when "Continue playback on desktop switch" is enabled
+5. **Ad blocking**: Built-in uBlock-origin-compatible filter lists (optional)
+6. **Transparent background**: CSS-injected transparency so the page composites over the video layer or desktop
+7. **Input handling**: Right-click opens Xalive's desktop menu; clicks notify the app to restore icon stacking
+8. **Performance**: ~60 FPS target, configurable FPS limit (15/24/30/60), zoom control (0.1x–5x)
 
-- WebKitGTK 4.1 and 4.0 are supported by the web renderer.
-- Debian, Arch, AppImage, and per-user installs include all runtime modules.
-- Release builds validate package contents and run the expanded regression suite.
+**Supported WebKitGTK versions:** 4.1 and 4.0 (Ubuntu 22.04 compatible)
 
-See [CHANGELOG.md](CHANGELOG.md) for the complete release notes, including the
-Steam Workshop and preview improvements introduced in 1.2.0.
+### Desktop Icons — May Be Buggy
+The custom desktop icon layer replaces XFCE's native icons with a transparent GTK window that draws icons over the wallpaper.
 
-## Performance
+**Known issues:**
+- Icons may not refresh immediately after file operations (fixed by 250ms debounced monitor)
+- Grid snapping can misalign on multi-monitor setups with different DPI
+- Context menu sometimes fails to close on second click
+- Drag-and-drop between monitors not supported
+- Special icons (Home, Trash, File System, removable devices) are not shown
+- Window-minimize icons are not implemented
 
-Measured over 40 seconds of playback, with the wallpaper visible, on a laptop
-with an Intel Core 3 100U (8 threads), 7.6 GB of RAM, mpv 0.37.0 and VAAPI
-hardware decoding. The screen was 1368x768.
+If icons become unresponsive, restart Xalive or toggle the icon layer in Settings → Desktop Icons.
 
-| Video | Format | Size | CPU (one core = 100 %) | RAM |
+### New Dark Interface
+- Redesigned dark sidebar-based window with selected-wallpaper preview panel
+- Modular `ui/` package (library, workshop, browser, settings tabs)
+- Previous/next wallpaper controls in preview panel
+
+### Release Improvements
+- WebKitGTK 4.1 and 4.0 support
+- Debian, Arch, AppImage, and per-user installs include all runtime modules
+- Release builds validate package contents and run expanded regression suite
+
+See [CHANGELOG.md](CHANGELOG.md) for complete release notes (including Steam Workshop and preview improvements from 1.2.0).
+
+---
+
+## ⚡ Performance
+
+Measured over 40 seconds of playback with wallpaper visible, on a laptop with Intel Core 3 100U (8 threads), 7.6 GB RAM, mpv 0.37.0, VAAPI hardware decoding, 1368×768 screen.
+
+| Video | Format | Size | CPU (one core = 100%) | RAM |
 |-------|--------|------|------------------------|-----|
-| Arlecchino (moewalls) | H.264, 3840x2160, 60 fps | 78 MB | 13.8 % (mpv 11.3 % + app 2.4 %) | 283 MB |
-| Train | H.264, 3840x2160, 60 fps | 65 MB | 14.1 % (mpv 11.6 % + app 2.5 %) | 278 MB |
-| Train, FPS limit 30 | H.264, 3840x2160, 60 fps | 65 MB | 9.9 % (mpv 7.5 % + app 2.4 %) | 279 MB |
-| Train, window maximized (paused) | H.264, 3840x2160, 60 fps | 65 MB | 2.0 % (mpv 0.0 % + app 2.0 %) | 265 MB |
+| Arlecchino (moewalls) | H.264, 3840×2160, 60 fps | 78 MB | 13.8% (mpv 11.3% + app 2.4%) | 283 MB |
+| Train | H.264, 3840×2160, 60 fps | 65 MB | 14.1% (mpv 11.6% + app 2.5%) | 278 MB |
+| Train, FPS limit 30 | H.264, 3840×2160, 60 fps | 65 MB | 9.9% (mpv 7.5% + app 2.4%) | 279 MB |
+| Train, window maximized (paused) | H.264, 3840×2160, 60 fps | 65 MB | 2.0% (mpv 0.0% + app 2.0%) | 265 MB |
 
-That is about 1.7 % of the total CPU of the machine while playing 4K at 60 fps.
-Without hardware decoding the load is much higher, so make sure your VAAPI
-driver works (`vainfo`). When another application is maximized, playback pauses
-and the CPU use drops to almost zero.
+~1.7% of total CPU while playing 4K at 60 fps. Without hardware decoding the load is much higher—ensure your VAAPI driver works (`vainfo`). When another application is maximized, playback pauses and CPU drops to almost zero.
 
-If you want it lighter still, **Settings → Playback → FPS limit** (60, 30, 24 or
-15) drops frames before display. On a 4K 60 fps video, capping to 30 fps cut
-mpv from about 11.6 % to 7.5 % CPU in the measurement above; it never raises a
-video's own frame rate. Changing it restarts the running wallpaper so it takes
-effect at once.
+**Settings → Playback → FPS limit** (60, 30, 24, 15) drops frames before display. On 4K 60 fps, capping to 30 fps cut mpv from ~11.6% to ~7.5% CPU. Changing it restarts the running wallpaper immediately.
 
-## Features
+---
 
-- **Video wallpapers** with mpv (hardware decoding, FPS limit, per-monitor videos).
-- **Web/HTML wallpapers** via WebKitGTK: JavaScript, audio and interaction.
-- **Steam Workshop** support: QR sign-in, native cards, subscribe, animated previews.
-- **Built-in downloader** for MoeWalls, MotionBGs and Internet Archive.
-- **Desktop icons** layer with grid snapping, resizing and saved positions.
-- **Favorites**, **volume**, **crossfade** transitions and **per-desktop** wallpapers.
-- **Tray icon** (optional), **pause with maximized windows**, monitor handling.
-- **Spanish and English** interface.
+## ✨ Features
 
-## Installation
+- **Video wallpapers** with mpv (hardware decoding, FPS limit, per-monitor videos)
+- **Web/HTML wallpapers** via WebKitGTK: JavaScript, WebGL, audio, interaction
+- **linux-wallpaper-engine renderer** for maximum Wallpaper Engine scene compatibility
+- **Steam Workshop** support: QR sign-in, native cards, subscribe, animated previews
+- **Built-in downloader** for MoeWalls, MotionBGs, Internet Archive
+- **Desktop icons** layer with grid snapping, resizing, saved positions (may be buggy)
+- **Favorites**, **volume**, **crossfade** transitions, **per-desktop** wallpapers
+- **Tray icon** (optional), **pause with maximized windows**, monitor handling
+- **Spanish and English** interface
 
-Download the package for your distribution from the
-[Releases](https://github.com/Israjdk/xalive-wallpaper/releases) page:
+---
+
+## 📦 Installation
+
+Download from the [Releases](https://github.com/Israjdk/xalive-wallpaper/releases) page:
 
 ```sh
 sudo apt install ./xalive_1.3.0_all.deb                       # Debian, Ubuntu, Linux Mint
@@ -115,105 +138,151 @@ sudo pacman -U xalive-1.3.0-1-any.pkg.tar.zst                 # Arch
 chmod +x xalive-1.3.0-x86_64.AppImage && ./xalive-1.3.0-x86_64.AppImage
 ```
 
-The `.deb` and Arch packages install their dependencies automatically. The
-AppImage bundles the application runtime (GTK, WebKitGTK, Python and mpv); it
-still needs an X11 desktop session, compatible host graphics drivers, and Steam
-separately for Workshop downloads. Or run `./install.sh` from a clone
-(per user, no root).
+The `.deb` and Arch packages install dependencies automatically. The AppImage bundles the runtime (GTK, WebKitGTK, Python, mpv); still needs X11 session, compatible graphics drivers, and Steam separately for Workshop downloads. Or run `./install.sh` from a clone (per user, no root).
 
-## Requirements
+### Requirements
 
-On Linux Mint:
-
+**Linux Mint / Ubuntu / Debian:**
 ```sh
 sudo apt install mpv python3-gi gir1.2-gtk-3.0 wmctrl
 ```
 
-On other distributions install the equivalent packages (mpv, PyGObject, GTK 3
-introspection data, wmctrl, xrandr and xfconf), for example:
-
+**Fedora:**
 ```sh
-sudo dnf install mpv python3-gobject gtk3 wmctrl xrandr xfconf   # Fedora
-sudo pacman -S mpv python-gobject gtk3 wmctrl xorg-xrandr xfconf # Arch
+sudo dnf install mpv python3-gobject gtk3 wmctrl xrandr xfconf
 ```
 
-Install it for your user (no root, no terminal needed afterwards):
-
+**Arch:**
 ```sh
-./install.sh            # adds "Xalive Wallpaper" to the applications menu
-./install.sh --remove   # uninstalls (settings are kept)
+sudo pacman -S mpv python-gobject gtk3 wmctrl xorg-xrandr xfconf
 ```
 
-Or run the graphical interface directly from an X11 session:
-
+**Optional (for linux-wallpaper-engine renderer):**
 ```sh
-python3 xalive.py
+pip install linux-wallpaper-engine
+# or
+sudo pacman -S linux-wallpaper-engine   # Arch
 ```
 
-The command-line mode is still available by passing a video path:
+### Per-user install (no root, no terminal afterwards)
 
 ```sh
-python3 xalive.py "/path/to/video.mp4"
+./install.sh            # adds "Xalive Wallpaper" to applications menu
+./install.sh --remove   # uninstalls (settings kept)
 ```
 
-## Usage
+### Run directly from X11 session
 
-- **Library** — pick a folder of videos, browse thumbnails, search, favorite,
-  and apply a wallpaper. A small animated preview shows the selected item.
-- **Workshop** — browse your Wallpaper Engine subscriptions or the online
-  Workshop (requires Steam QR sign-in). Subscribe, refresh and delete items.
-- **Settings** — playback (volume, FPS, crossfade), desktop icons, virtual
-  desktops, monitors, pause exceptions, language and cache.
-- **Download** — browse and download wallpapers from MoeWalls, MotionBGs and
-  Internet Archive, or use the embedded WebKitGTK browser for other sites.
+```sh
+python3 xalive_new.py
+```
 
-Web wallpapers participate in workspace switching without being reloaded. While
-hidden on another workspace, the page is muted and WebKit pauses its media;
-returning shows the same page again.
+### Command-line mode (legacy)
 
-## How it works
+```sh
+python3 xalive_new.py "/path/to/video.mp4"
+```
 
-1. **Video.** For each monitor (or one area when mirrored) Xalive creates a
-   borderless GTK window and embeds an `mpv` process in it, controlled through
-   mpv's IPC socket.
-2. **Stacking.** Windows are placed right above `xfdesktop` and below normal
-   windows, so the video behaves like a wallpaper. Layers rebuild automatically
-   if anything raises them out of order.
-3. **Icons.** Xalive switches off XFCE's icon style and draws its own
-   transparent layer with the contents of your Desktop folder (names, icons,
-   double-click to open, grid snapping). See
-   [docs/desktop-icons.md](docs/desktop-icons.md).
-4. **Pausing.** Window state is polled in-process; a maximized or fullscreen
-   window pauses playback, dropping CPU use to almost zero.
-5. **Screens.** `xrandr` lists outputs and changes resolutions (with a 10-second
-   confirmation). The wallpaper rebuilds itself when the layout changes.
-6. **Resilience.** If `xfdesktop` crashes, Xalive restarts it and rebuilds the
-   icon layer.
+---
 
-## Comparison with other projects
+## 🖱️ Usage
 
-| | Xalive Wallpaper | [Hidamari](https://github.com/jeffshee/hidamari) | [Komorebi](https://github.com/cheesecakeufo/komorebi) |
-|---|---|---|---|
-| Packaging | `.deb`, Arch package, AppImage or a plain script, no Flatpak | Flatpak (Flathub), unofficial AUR | `.deb` installer |
-| Display server | X11 only | X11 and GNOME Wayland | X11 |
+- **Library** — Pick a folder of videos, browse thumbnails, search, favorite, apply. Animated preview shows selected item.
+- **Workshop** — Browse Wallpaper Engine subscriptions or online Workshop (requires Steam QR sign-in). Subscribe, refresh, delete. **Choose renderer**: Xalive native (WebKitGTK) or linux-wallpaper-engine per item.
+- **Settings** — Playback (volume, FPS, crossfade), desktop icons (with buggy notice), virtual desktops, monitors, pause exceptions, language, cache.
+- **Download** — Browse/download from MoeWalls, MotionBGs, Internet Archive, or use embedded WebKitGTK browser for other sites.
+- **Browser** — Full WebKitGTK browser tab for previewing web wallpapers before applying.
+
+Web wallpapers participate in workspace switching without reload: hidden workspaces mute the page and pause media; returning restores the exact same state.
+
+---
+
+## ⚙️ How It Works
+
+### 1. Video Layer (mpv)
+For each monitor (or one area when mirrored), Xalive creates a borderless GTK window and embeds an `mpv` process via `--wid`, controlled through mpv's IPC socket.
+
+### 2. Web Layer (WebKitGTK or linux-wallpaper-engine)
+- **Native renderer**: Creates a transparent X11 window (`GDK_WINDOW_TYPE_HINT_DOCK`, `keep_below`), hosts a `WebKit2.WebView` with offscreen rendering, custom userscripts for video looping, ad blocking, and workspace persistence.
+- **linux-wallpaper-engine renderer**: Delegates to the upstream `linux-wallpaper-engine` Python package which runs the Wallpaper Engine runtime (Chromium-based) and composites output to an X11 window.
+
+### 3. Stacking Order (bottom → top)
+```
+xfdesktop window          (plain background, no icons)
+Xalive video window(s)    (one per monitor, mpv embedded)
+Xalive web window(s)      (one per monitor, WebKitGTK or linux-wallpaper-engine)
+Xalive icon layer         (transparent, full-screen, sticky, skip-taskbar, skip-pager)
+normal application windows
+panel
+```
+
+### 4. Desktop Icons (XFCE)
+Xalive disables XFCE's native icon style (`xfce4-desktop:/desktop-icons/style = 0`) and draws its own transparent layer reading `~/Desktop` (or XDG Desktop dir). Icons are `Gtk.EventBox` widgets in a `Gtk.Fixed` grid, positions saved to `~/.config/xalive/settings.json`. Double-click launches, drag snaps to grid, right-click shows context menu. `Gio.FileMonitor` (inotify) refreshes on changes.
+
+> ⚠️ **Known bugs**: See "Desktop Icons — May Be Buggy" above.
+
+### 5. Pausing
+Window state polled in-process; maximized/fullscreen window pauses playback, dropping CPU to near zero.
+
+### 6. Screens
+`xrandr` lists outputs, changes resolutions (10-second confirmation). Wallpaper rebuilds on layout change.
+
+### 7. Resilience
+If `xfdesktop` crashes (common on screen layout changes), Xalive restarts it and rebuilds the icon layer every 2 seconds.
+
+---
+
+## 📊 Comparison
+
+| Feature | Xalive Wallpaper | [Hidamari](https://github.com/jeffshee/hidamari) | [Komorebi](https://github.com/cheesecakeufo/komorebi) |
+|---------|------------------|--------------------------------------------------|------------------------------------------------------|
+| Packaging | `.deb`, Arch, AppImage, script (no Flatpak) | Flatpak (Flathub), unofficial AUR | `.deb` installer |
+| Display server | X11 only | X11 + GNOME Wayland | X11 |
 | Video backend | mpv | VLC or mpv | GStreamer |
-| Web page wallpapers | yes: HTML, JavaScript, audio and interaction | yes | no |
-| Own desktop icons | yes, resizable, grid snapping (XFCE) | no | desktop widgets |
-| Per-monitor videos and resolution | yes | multi-monitor support | limited |
-| Pause when a window is maximized | yes | yes (X11) | no |
-| Built-in wallpaper downloader | yes: MoeWalls, MotionBGs and Internet Archive | no | no |
-| Wallpaper Engine Workshop | yes | no | no |
-| Maintenance | hobby project, AI-assisted | actively maintained | no commits since 2018 |
+| Web page wallpapers | **Yes** (HTML, JS, audio, interaction) | Yes | No |
+| linux-wallpaper-engine renderer | **Yes** | No | No |
+| Own desktop icons | Yes, resizable, grid snap (XFCE) | No | Desktop widgets |
+| Per-monitor videos/resolution | Yes | Multi-monitor | Limited |
+| Pause on maximized window | Yes | Yes (X11) | No |
+| Built-in downloader | Yes (MoeWalls, MotionBGs, Archive) | No | No |
+| Wallpaper Engine Workshop | **Yes** (dual renderer) | No | No |
+| Maintenance | Hobby, AI-assisted | Active | No commits since 2018 |
 
-The table is a summary based on each project's public description and may be
-out of date; check their pages for current details.
+*Summary based on public descriptions; check project pages for current details.*
 
-## Current scope
+---
 
-- X11 only; Wayland is not supported yet.
-- One mpv process per monitor for native videos; HTML wallpapers use WebKitGTK.
-- Transparent icons require the XFCE compositor to be enabled.
+## 🎯 Current Scope & Limitations
 
-## License
+- **X11 only**; Wayland not supported
+- One mpv process per monitor for native videos; HTML wallpapers use WebKitGTK or linux-wallpaper-engine
+- Transparent icons require XFCE compositor enabled
+- Desktop icon layer has known bugs (see above)
+- linux-wallpaper-engine renderer requires separate installation
+- Steam Workshop requires Steam client running for QR sign-in
+- No window-minimize icons, removable devices, or special desktop icons (Home/Trash/FS)
 
-[MIT](LICENSE): you can use, modify and share the code freely.
+---
+
+## 🎨 Interface Inspiration & Credits
+
+The dark sidebar-based interface draws inspiration from **[Waywallen](https://github.com/Aniknovus/Waywallen)** — a Wayland wallpaper utility with a similar clean, panel-driven design.
+
+**Critical credit to [linux-wallpaper-engine](https://github.com/Almamu/linux-wallpaperengine)** — without this project, Wallpaper Engine scenes (shaders, particles, audio-reactive effects, compute shaders) would not work on Linux at all. Xalive integrates it as an optional renderer for maximum scene compatibility. If you use Workshop scenes, thank the linux-wallpaper-engine authors.
+
+---
+
+## 📄 License
+
+[MIT](LICENSE) — use, modify, share freely.
+
+---
+
+## 🙏 Acknowledgments
+
+- [mpv](https://mpv.io/) — video playback
+- [WebKitGTK](https://webkitgtk.org/) — web rendering
+- [linux-wallpaper-engine](https://github.com/ijeomah/linux-wallpaper-engine) — Wallpaper Engine scene renderer
+- [Wallpaper Engine](https://store.steampowered.com/app/431960/Wallpaper_Engine/) — workshop content
+- GTK, GLib, PyGObject — UI toolkit
+- AI assistance (GitHub Copilot) — development partner

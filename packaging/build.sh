@@ -51,7 +51,7 @@ Architecture: all
 Maintainer: Israjdk <noreply@github.com>
 Installed-Size: $SIZE
 Depends: python3, python3-gi, gir1.2-gtk-3.0, mpv, wmctrl, x11-xserver-utils, xfconf, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0
-Recommends: gir1.2-ayatanaappindicator3-0.1
+Recommends: gir1.2-ayatanaappindicator3-0.1, linux-wallpaper-engine
 Section: x11
 Priority: optional
 Homepage: https://github.com/Israjdk/xalive-wallpaper
@@ -85,6 +85,7 @@ depend = xorg-xrandr
 depend = xfconf
 depend = webkit2gtk-4.1
 optdepend = libayatana-appindicator: tray icon
+optdepend = linux-wallpaper-engine: Wallpaper Engine scene renderer
 EOF
 chmod 644 "$ARCH/.PKGINFO"
 (cd "$ARCH" && fakeroot tar --zstd -cf "$DIST/xalive-$VERSION-1-any.pkg.tar.zst" .PKGINFO usr)

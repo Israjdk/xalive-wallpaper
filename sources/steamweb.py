@@ -33,28 +33,59 @@ class SteamWebWallpaperSource(Source):
         'trend': 'trend',
         'recent': 'mostrecent',
         'popular': 'totaluniquesubscribers',
+        'updated': 'lastupdated',
     }
 
-    def search(self, query: str = '', page: int = 1, sort: str = 'trend', wallpaper_type: str = 'Web', cookies: dict | None = None) -> list[Item]:
-        """Search for web wallpapers on Steam Workshop."""
+    def search(
+        self,
+        query: str = '',
+        page: int = 1,
+        sort: str = 'trend',
+        wallpaper_type: str = 'Web',
+        cookies: dict | None = None,
+        *,
+        days: str = 'auto',
+        required_tags: list[str] | tuple[str, ...] | None = None,
+        excluded_tags: list[str] | tuple[str, ...] | None = None,
+    ) -> list[Item]:
+        """Search for wallpapers on Steam Workshop."""
         if not isinstance(page, int) or page < 1 or page > 1000:
             raise ValueError('Invalid Steam Workshop page')
 
-        # Valid wallpaper types for Steam Workshop
+        # Valid wallpaper types for Steam Workshop ('All' or '' searches all types)
         VALID_TYPES = {'Video', 'Web', 'Scene', 'Audio', 'Application', 'Game', 'Software'}
-        if wallpaper_type not in VALID_TYPES:
-            wallpaper_type = 'Web'
+        selected_type = wallpaper_type if wallpaper_type in VALID_TYPES else None
+        if wallpaper_type not in VALID_TYPES and wallpaper_type not in ('', 'All', None):
+            selected_type = 'Web'
 
-        params = {
-            'appid': self.WALLPAPER_ENGINE_ID,
-            'browsesort': self.WORKSHOP_SORTS.get(sort, self.WORKSHOP_SORTS['trend']),
-            'section': 'readytouseitems',
-            'p': str(page),
-            'l': 'english',
-            'requiredtags[]': wallpaper_type,  # Filter by wallpaper type
-        }
-        if query.strip():
-            params['searchtext'] = query.strip()[:100]
+        browsesort = self.WORKSHOP_SORTS.get(sort, self.WORKSHOP_SORTS['trend'])
+        clean_query = query.strip()[:100]
+        params = [
+            ('appid', self.WALLPAPER_ENGINE_ID),
+            ('browsesort', browsesort),
+            ('section', 'readytouseitems'),
+            ('p', str(page)),
+            ('numperpage', '30'),
+            ('l', 'english'),
+        ]
+        if browsesort == 'trend':
+            days_str = str(days) if days is not None else 'auto'
+            effective_days = ('-1' if clean_query else '7') if days_str == 'auto' else days_str
+            params.append(('days', effective_days))
+        if clean_query:
+            params.append(('searchtext', clean_query))
+
+        all_required: list[str] = []
+        if selected_type is not None:
+            all_required.append(selected_type)
+        for tag in required_tags or ():
+            if isinstance(tag, str) and tag.strip() and tag.strip()[:80] not in all_required:
+                all_required.append(tag.strip()[:80])
+        for tag in all_required:
+            params.append(('requiredtags[]', tag))
+        for tag in excluded_tags or ():
+            if isinstance(tag, str) and tag.strip() and tag.strip()[:80] not in all_required:
+                params.append(('excludedtags[]', tag.strip()[:80]))
 
         url = self.WORKSHOP_BROWSE_URL + '?' + urllib.parse.urlencode(params)
 
@@ -88,7 +119,7 @@ class SteamWebWallpaperSource(Source):
                     import zlib
                     data = zlib.decompress(data)
                 text = data.decode('utf-8', 'replace')
-            return self._parse_workshop_browse(text, wallpaper_type=wallpaper_type)
+            return self._parse_workshop_browse(text, wallpaper_type=selected_type)
         except urllib.error.HTTPError as e:
             if e.code == 403:
                 raise SourceFetchError('Steam blocked the request (403). Try logging in with QR.')
@@ -98,7 +129,7 @@ class SteamWebWallpaperSource(Source):
         except Exception as e:
             raise SourceFetchError(f'Failed to search Steam Workshop: {e}')
 
-    def _parse_workshop_browse(self, html_text: str, wallpaper_type: str = 'Web') -> list[Item]:
+    def _parse_workshop_browse(self, html_text: str, wallpaper_type: str | None = 'Web') -> list[Item]:
         """Parse Steam Workshop browse response for web wallpapers."""
         script = None
         for match in re.finditer(r'<script\b([^>]*)>(.*?)</script\s*>', html_text, re.I | re.S):
@@ -163,10 +194,13 @@ class SteamWebWallpaperSource(Source):
                 if not isinstance(item, dict):
                     continue
 
-                # Filter by wallpaper type
+                # Filter by wallpaper type when specified
                 tags = item.get('tags', [])
-                if not isinstance(tags, list) or not any(
-                    isinstance(tag, dict) and tag.get('tag') == wallpaper_type for tag in tags
+                if wallpaper_type is not None and (
+                    not isinstance(tags, list)
+                    or not any(
+                        isinstance(tag, dict) and tag.get('tag') == wallpaper_type for tag in tags
+                    )
                 ):
                     continue
 
