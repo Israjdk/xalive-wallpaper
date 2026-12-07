@@ -19,27 +19,27 @@ The interface is a dark, sidebar-based window with five sections: **Library**, *
 *Settings panel showing playback options, desktop icons, virtual desktops, monitors, and cache management.*
 
 ### Escenes Wallpaper (Video Scenes)
-![Escenes Wallpaper](docs/media/escenes-wallpaper.mp4)
+![Escenes Wallpaper](docs/media/escenes-wallpaper.gif)
 *Video wallpaper scenes rendered via mpv with hardware decoding and crossfade transitions.*
 
 ### Web Desktop (HTML/JS Wallpapers)
-![Web Desktop](docs/media/escritorio-web.mp4)
+![Web Desktop](docs/media/escritorio-web.gif)
 *Interactive HTML/JavaScript wallpapers running via WebKitGTK with full JavaScript, audio, and interaction support.*
 
 ### Filters & Effects
-![Filters](docs/media/filtros.mp4)
+![Filters](docs/media/filtros.gif)
 *Visual filters and effects applied to wallpapers.*
 
 ### Smooth Transitions
-![Smooth Transition](docs/media/smooth-transition.mp4)
+![Smooth Transition](docs/media/smooth-transition.gif)
 *Crossfade transitions between wallpapers and virtual desktop switching.*
 
 ### Workshop Subscription
-![Workshop Subscription](docs/media/suscribirse.mp4)
+![Workshop Subscription](docs/media/suscribirse.gif)
 *Steam Workshop integration with QR code sign-in, subscribe, and animated previews.*
 
 ### Video Preview
-![Video Preview](docs/media/vista-previa.mp4)
+![Video Preview](docs/media/vista-previa.gif)
 *Animated thumbnail previews in the library and workshop tabs.*
 
 ---
