@@ -266,7 +266,7 @@ If `xfdesktop` crashes (common on screen layout changes), Xalive restarts it and
 
 ## 🎨 Interface Inspiration & Credits
 
-The dark sidebar-based interface draws inspiration from **[Waywallen](https://github.com/Aniknovus/Waywallen)** — a Wayland wallpaper utility with a similar clean, panel-driven design.
+The dark sidebar-based interface draws inspiration from **[Waywallen](https://github.com/waywallen/waywallen)** — a Wayland wallpaper utility with a similar clean, panel-driven design.
 
 **Critical credit to [linux-wallpaper-engine](https://github.com/Almamu/linux-wallpaperengine)** — without this project, Wallpaper Engine scenes (shaders, particles, audio-reactive effects, compute shaders) would not work on Linux at all. Xalive integrates it as an optional renderer for maximum scene compatibility. If you use Workshop scenes, thank the linux-wallpaper-engine authors.
 
