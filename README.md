@@ -282,7 +282,7 @@ The dark sidebar-based interface draws inspiration from **[Waywallen](https://gi
 
 - [mpv](https://mpv.io/) — video playback
 - [WebKitGTK](https://webkitgtk.org/) — web rendering
-- [linux-wallpaper-engine](https://github.com/ijeomah/linux-wallpaper-engine) — Wallpaper Engine scene renderer
+- [linux-wallpaper-engine](https://github.com/Almamu/linux-wallpaperengine) — Wallpaper Engine scene renderer
 - [Wallpaper Engine](https://store.steampowered.com/app/431960/Wallpaper_Engine/) — workshop content
 - GTK, GLib, PyGObject — UI toolkit
 - AI assistance (GitHub Copilot) — development partner
