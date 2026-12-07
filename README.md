@@ -140,6 +140,8 @@ chmod +x xalive-1.4.0-x86_64.AppImage && ./xalive-1.4.0-x86_64.AppImage
 
 The `.deb` and Arch packages install dependencies automatically. The AppImage bundles the runtime (GTK, WebKitGTK, Python, mpv); still needs X11 session, compatible graphics drivers, and Steam separately for Workshop downloads. Or run `./install.sh` from a clone (per user, no root).
 
+> **Note for 1.4.0:** The `.deb` and AppImage are built by GitHub Actions on the `v1.4.0` tag push. They may take a few minutes to appear on the Releases page after the tag is published. The Arch package (`xalive-1.4.0-1-any.pkg.tar.zst`) is available immediately.
+
 ### Requirements
 
 **Linux Mint / Ubuntu / Debian:**

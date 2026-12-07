@@ -21,6 +21,10 @@
 - Steam Workshop authentication flow stability improvements.
 - Web wallpaper video loop handling for WebM files (native ended event vs GStreamer premature seeks).
 
+### Note on Packaging
+
+- **Debian (.deb) and AppImage packages not built locally** — the build environment lacks `dpkg-deb` and `appimage-builder`. These will be built automatically by the GitHub Actions release workflow when the `v1.4.0` tag is pushed. The Arch package (`xalive-1.4.0-1-any.pkg.tar.zst`) was built successfully.
+
 ## 1.3.0 — 2026-12-06
 
 ### Added
