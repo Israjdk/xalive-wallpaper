@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "xalive-wallpaper"
-version = "1.3.0"
+version = "1.4.0"
 description = "Animated video wallpaper for X11 (XFCE)"
 readme = "README.md"
 license = {text = "MIT"}

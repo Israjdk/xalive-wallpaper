@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.4.0 — 2026-12-07
+
+### Added
+
+- **linux-wallpaper-engine renderer integration** — optional dual-renderer mode for Wallpaper Engine scenes. Choose between Xalive's native WebKitGTK renderer or the upstream linux-wallpaper-engine (Chromium-based) for maximum scene compatibility (shaders, particles, audio-reactive effects, compute shaders).
+- **Per-wallpaper renderer selection** in Workshop tab — toggle between renderers for each subscribed item.
+- **Waywallen-inspired interface** — dark sidebar-based UI with wallpaper preview panel, previous/next controls, and modular tab structure (Library, Workshop, Settings, Download, Browser).
+- **Desktop Icons bug notice** — explicit warning in Settings and documentation about known issues (grid snapping on multi-DPI, context menu quirks, missing special icons).
+- **New showcase media** — 6 GIF demonstrations covering video scenes, web desktop, filters, smooth transitions, Workshop subscription, and video previews.
+
+### Changed
+
+- Updated packaging: `linux-wallpaper-engine` added as recommended (Debian) / optional (Arch) dependency.
+- README completely reorganized with technical deep-dives on both renderers, workspace persistence, and icon layer architecture.
+- Credits corrected: Waywallen (waywallen/waywallen) and linux-wallpaper-engine (Almamu/linux-wallpaperengine).
+
+### Fixed
+
+- Steam Workshop authentication flow stability improvements.
+- Web wallpaper video loop handling for WebM files (native ended event vs GStreamer premature seeks).
+
 ## 1.3.0 — 2026-12-06
 
 ### Added

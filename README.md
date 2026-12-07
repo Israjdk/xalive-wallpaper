@@ -44,7 +44,7 @@ The interface is a dark, sidebar-based window with five sections: **Library**, *
 
 ---
 
-## 🆕 What's New in 1.3.0
+## 🆕 What's New in 1.4.0
 
 ### Linux Wallpaper Engine as Renderer for Wallpaper Scenes
 Xalive now integrates with **linux-wallpaper-engine** as an alternative renderer for Wallpaper Engine scenes. This allows you to use the upstream Wallpaper Engine Linux runtime directly for maximum compatibility with complex scenes (shaders, particles, audio-reactive effects, etc.).
@@ -133,9 +133,9 @@ Measured over 40 seconds of playback with wallpaper visible, on a laptop with In
 Download from the [Releases](https://github.com/Israjdk/xalive-wallpaper/releases) page:
 
 ```sh
-sudo apt install ./xalive_1.3.0_all.deb                       # Debian, Ubuntu, Linux Mint
-sudo pacman -U xalive-1.3.0-1-any.pkg.tar.zst                 # Arch
-chmod +x xalive-1.3.0-x86_64.AppImage && ./xalive-1.3.0-x86_64.AppImage
+sudo apt install ./xalive_1.4.0_all.deb                       # Debian, Ubuntu, Linux Mint
+sudo pacman -U xalive-1.4.0-1-any.pkg.tar.zst                 # Arch
+chmod +x xalive-1.4.0-x86_64.AppImage && ./xalive-1.4.0-x86_64.AppImage
 ```
 
 The `.deb` and Arch packages install dependencies automatically. The AppImage bundles the runtime (GTK, WebKitGTK, Python, mpv); still needs X11 session, compatible graphics drivers, and Steam separately for Workshop downloads. Or run `./install.sh` from a clone (per user, no root).
