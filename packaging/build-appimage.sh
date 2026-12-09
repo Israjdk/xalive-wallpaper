@@ -39,7 +39,7 @@ cp "$ROOT/packaging/xalive.svg" \
 cat > "$APPDIR/usr/bin/xalive" <<'EOF'
 #!/bin/sh
 APPDIR="${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)}"
-exec "$APPDIR/usr/bin/python3" "$APPDIR/usr/lib/xalive/xalive_new.py" "$@"
+exec "$APPDIR/usr/bin/python3" "$APPDIR/usr/lib/xalive/xalive.py" "$@"
 EOF
 chmod 755 "$APPDIR/usr/bin/xalive"
 

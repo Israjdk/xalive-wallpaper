@@ -12,7 +12,7 @@ AppDir:
     icon: xalive
     version: '{{APP_VERSION}}'
     exec: usr/bin/python3
-    exec_args: '${APPDIR}/usr/lib/xalive/xalive_new.py $@'
+    exec_args: '${APPDIR}/usr/lib/xalive/xalive.py $@'
 
   apt:
     arch: amd64

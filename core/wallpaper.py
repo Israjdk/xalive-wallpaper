@@ -35,6 +35,7 @@ class WallpaperController:
         self.icon_layer = None
         self.timer_id = None
         self.activity_timer_id = None
+        self.fade = None
         self.fade_timer_id = None
         self.layout_timer_id = None
         self.restart_timer_id = None

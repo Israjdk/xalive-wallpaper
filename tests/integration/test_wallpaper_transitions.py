@@ -184,6 +184,88 @@ class WallpaperTransitionTests(unittest.TestCase):
         web.xwindow.restack.assert_not_called()
         layer.create_window.assert_called_once_with()
 
+    def test_hide_native_icons_restores_a_usable_style_after_style_0(self):
+        layer = object.__new__(xalive.XfceIconLayer)
+        layer.query_style = Mock(return_value=0)
+        layer.set_style = Mock()
+
+        layer.hide_native_icons()
+
+        # xfdesktop style 0 hides both icons and the background menu, so the
+        # layer must not preserve it when it is removed. It also must not
+        # rewrite the same value: xfdesktop re-raises itself on style changes
+        # and would cover a running scene.
+        self.assertEqual(layer.original_style, 1)
+        layer.set_style.assert_not_called()
+
+    def test_hiding_native_icons_changes_a_visible_style(self):
+        layer = object.__new__(xalive.XfceIconLayer)
+        layer.query_style = Mock(return_value=2)
+        layer.set_style = Mock()
+
+        layer.hide_native_icons()
+
+        self.assertEqual(layer.original_style, 2)
+        layer.set_style.assert_called_once_with(0, create=False)
+
+    def test_scene_mode_hides_and_restores_xfdesktop(self):
+        desktop = Mock()
+        app = object.__new__(xalive.WallpaperApp)
+        app.controller = SimpleNamespace(desktop_window=desktop)
+        app.scene_desktop_hidden = False
+        app.find_scene_desktop_window = Mock()
+
+        app.set_scene_desktop_hidden(True)
+        desktop.hide.assert_called_once_with()
+        self.assertTrue(app.scene_desktop_hidden)
+
+        app.set_scene_desktop_hidden(False)
+        desktop.show.assert_called_once_with()
+        self.assertFalse(app.scene_desktop_hidden)
+
+    def test_scene_guard_does_not_restack_against_a_hidden_desktop(self):
+        app = object.__new__(xalive.WallpaperApp)
+        props = Mock()
+        props.root = 0x1
+        props.get.side_effect = lambda window, name, kind='cardinal': {
+            (0x1, '_NET_CLIENT_LIST_STACKING', 'cardinal'): [0x20, 0x30, 0x40],
+        }.get((window, name, kind), [])
+        layer = Mock()
+        scene_window = layer.get_window.return_value
+        scene_window.get_xid.return_value = 0x20
+        icon = Mock()
+        icon.window.get_window.return_value.get_xid.return_value = 0x30
+        app.scene_layer_windows = [layer]
+        app.scene_icon_layer = icon
+        app.scene_wallpaper_running = True
+        app.scene_desktop_xid = 0x10
+        app.scene_desktop_hidden = True
+        app.scene_properties = Mock(return_value=props)
+        app.find_scene_desktop_window = Mock(return_value=None)
+
+        app.restore_scene_stacking()
+
+        scene_window.restack.assert_not_called()
+        app.find_scene_desktop_window.assert_not_called()
+
+    def test_hiding_icons_releases_the_widgets_but_keeps_the_layer(self):
+        widget = Mock()
+        layer = object.__new__(xalive.XfceIconLayer)
+        layer.icons_visible = True
+        layer.fixed = Mock()
+        layer.icon_widgets = {'/tmp/icon': widget}
+        layer.paths = [Path('/tmp/icon')]
+        layer.apply_input_shape = Mock()
+        layer.refresh = Mock()
+
+        layer.set_icons_visible(False)
+
+        self.assertFalse(layer.icons_visible)
+        layer.fixed.remove.assert_called_once_with(widget)
+        self.assertEqual(layer.icon_widgets, {})
+        self.assertEqual(layer.paths, [])
+        layer.apply_input_shape.assert_called_once_with()
+
     def test_icon_input_region_only_covers_icons(self):
         layer = object.__new__(xalive.XfceIconLayer)
         layer.icon_widgets = {
@@ -382,6 +464,7 @@ class WallpaperTransitionTests(unittest.TestCase):
             window=Mock(),
             wallpaper_windows=[],
             set_click_through=Mock(),
+            set_icons_visible=Mock(),
         )
         controller = SimpleNamespace(
             web_windows=[web],
@@ -403,8 +486,128 @@ class WallpaperTransitionTests(unittest.TestCase):
         gdk_web.raise_.assert_not_called()
         controller.restack_icons_above_video.assert_not_called()
         controller.create_icon_layer.assert_not_called()
+        layer.set_icons_visible.assert_called_once_with(True)
         layer.set_click_through.assert_called_once_with(True)
         self.assertEqual(layer.wallpaper_windows, [web])
+
+    def test_place_web_layers_keeps_right_click_when_icons_are_hidden(self):
+        gdk_web = SimpleNamespace(set_group=Mock(), restack=Mock(), raise_=Mock())
+        web = SimpleNamespace(get_window=lambda: gdk_web)
+        layer = SimpleNamespace(
+            window=Mock(),
+            wallpaper_windows=[],
+            set_click_through=Mock(),
+            set_icons_visible=Mock(),
+        )
+        controller = SimpleNamespace(
+            web_windows=[web],
+            icon_layer=layer,
+            create_icon_layer=Mock(),
+            restack_icons_above_video=Mock(),
+        )
+        app = object.__new__(xalive.WallpaperApp)
+        app.controller = controller
+        app.preferences = SimpleNamespace(data={'show_icons': False})
+
+        with (
+            patch.object(xalive, 'detach_from_app'),
+            patch.object(xalive.XfceIconLayer, 'available', return_value=True),
+        ):
+            app.place_web_layers()
+
+        # The empty DOCK layer still receives the page's context-menu signal.
+        layer.set_icons_visible.assert_called_once_with(False)
+        layer.set_click_through.assert_called_once_with(True)
+        controller.create_icon_layer.assert_not_called()
+
+    def test_toggling_icons_does_not_restart_a_running_video(self):
+        layer = SimpleNamespace(
+            set_icons_visible=Mock(),
+            set_click_through=Mock(),
+        )
+        app = object.__new__(xalive.WallpaperApp)
+        app.controller = SimpleNamespace(
+            running=True,
+            icon_layer=layer,
+            restart=Mock(),
+        )
+        app.preferences = SimpleNamespace(data={}, save=Mock())
+        app.icon_size_box = Mock()
+        app.web_wallpaper_running = False
+        app.scene_wallpaper_running = False
+        app.place_web_layers = Mock()
+        app.ensure_scene_icon_layer = Mock()
+
+        app.on_icons_switch_changed(SimpleNamespace(get_active=lambda: False), None)
+
+        layer.set_icons_visible.assert_called_once_with(False)
+        app.controller.restart.assert_not_called()
+        app.preferences.save.assert_called_once_with()
+
+    def test_toggling_icons_in_a_scene_updates_the_scene_layer(self):
+        layer = SimpleNamespace(
+            set_icons_visible=Mock(),
+            set_click_through=Mock(),
+        )
+        app = object.__new__(xalive.WallpaperApp)
+        app.controller = SimpleNamespace(
+            running=False,
+            icon_layer=layer,
+            restart=Mock(),
+        )
+        app.preferences = SimpleNamespace(data={}, save=Mock())
+        app.icon_size_box = Mock()
+        app.web_wallpaper_running = False
+        app.scene_wallpaper_running = True
+        app.scene_icon_layer = layer
+        app.place_web_layers = Mock()
+        app.ensure_scene_icon_layer = Mock()
+
+        app.on_icons_switch_changed(SimpleNamespace(get_active=lambda: True), None)
+
+        layer.set_icons_visible.assert_called_once_with(True)
+        layer.set_click_through.assert_called_once_with(False)
+        app.ensure_scene_icon_layer.assert_not_called()
+
+    def test_toggling_icons_rebuilds_a_missing_scene_layer(self):
+        app = object.__new__(xalive.WallpaperApp)
+        app.controller = SimpleNamespace(
+            running=False,
+            icon_layer=None,
+            restart=Mock(),
+        )
+        app.preferences = SimpleNamespace(data={}, save=Mock())
+        app.icon_size_box = Mock()
+        app.web_wallpaper_running = False
+        app.scene_wallpaper_running = True
+        app.scene_icon_layer = None
+        app.place_web_layers = Mock()
+        app.ensure_scene_icon_layer = Mock()
+
+        app.on_icons_switch_changed(SimpleNamespace(get_active=lambda: False), None)
+
+        # Even with icons hidden the layer is needed for the desktop menu.
+        app.ensure_scene_icon_layer.assert_called_once_with()
+        app.controller.restart.assert_not_called()
+
+    def test_toggling_icons_rebuilds_a_missing_video_layer(self):
+        app = object.__new__(xalive.WallpaperApp)
+        app.controller = SimpleNamespace(
+            running=True,
+            icon_layer=None,
+            restart=Mock(),
+        )
+        app.preferences = SimpleNamespace(data={}, save=Mock())
+        app.icon_size_box = Mock()
+        app.web_wallpaper_running = False
+        app.scene_wallpaper_running = False
+        app.place_web_layers = Mock()
+        app.ensure_scene_icon_layer = Mock()
+
+        app.on_icons_switch_changed(SimpleNamespace(get_active=lambda: False), None)
+
+        app.controller.restart.assert_called_once_with()
+        app.ensure_scene_icon_layer.assert_not_called()
 
     def test_workspace_switch_suspends_web_page_without_destroying_it(self):
         manager = SimpleNamespace(

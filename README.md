@@ -4,7 +4,7 @@ A native Linux live-wallpaper application for X11 desktops (XFCE, MATE, etc.). I
 
 The interface is a dark, sidebar-based window with five sections: **Library**, **Workshop**, **Settings**, **Download**, and a **Browser**. Everything is translated into Spanish and English.
 
-> **Note:** This project was made with AI assistance (GitHub Copilot). It started as a personal experiment—I didn't want to use Hidamari or other existing programs, so I asked an AI to build one. It is provided as-is and may contain bugs. If you find one, feel free to fix it: the application uses a modular interface (`ui/`), runtime logic (`core/`), wallpaper sources (`sources/`) and system integration (`system/`), with `xalive_new.py` as the entry point. The monolithic `xalive.py` remains as a fallback. Pull requests are welcome.
+> **Note:** This project was made with AI assistance (GitHub Copilot). It started as a personal experiment—I didn't want to use Hidamari or other existing programs, so I asked an AI to build one. It is provided as-is and may contain bugs. If you find one, feel free to fix it: the current entry point is the monolithic `xalive.py`. The modular `ui/`, `core/`, `sources/` and `system/` code is experimental and not yet at feature parity (for example, scene wallpapers are only supported by `xalive.py`). Pull requests are welcome.
 
 ---
 
@@ -135,12 +135,11 @@ Download from the [Releases](https://github.com/Israjdk/xalive-wallpaper/release
 ```sh
 sudo apt install ./xalive_1.4.0_all.deb                       # Debian, Ubuntu, Linux Mint
 sudo pacman -U xalive-1.4.0-1-any.pkg.tar.zst                 # Arch
-chmod +x xalive-1.4.0-x86_64.AppImage && ./xalive-1.4.0-x86_64.AppImage
 ```
 
-The `.deb` and Arch packages install dependencies automatically. The AppImage bundles the runtime (GTK, WebKitGTK, Python, mpv); still needs X11 session, compatible graphics drivers, and Steam separately for Workshop downloads. Or run `./install.sh` from a clone (per user, no root).
+The `.deb` and Arch packages install dependencies automatically. Or run `./install.sh` from a clone (per user, no root).
 
-> **Note for 1.4.0:** The `.deb` and AppImage are built by GitHub Actions on the `v1.4.0` tag push. They may take a few minutes to appear on the Releases page after the tag is published. The Arch package (`xalive-1.4.0-1-any.pkg.tar.zst`) is available immediately.
+> **Note for 1.4.0:** The `.deb` and Arch packages are attached to the `v1.4.0` release. The AppImage is not included in this release yet; build it with `packaging/build-appimage.sh 1.4.0` on a Debian/Ubuntu host that has `appimage-builder`.
 
 ### Requirements
 
@@ -176,13 +175,13 @@ sudo pacman -S linux-wallpaper-engine   # Arch
 ### Run directly from X11 session
 
 ```sh
-python3 xalive_new.py
+python3 xalive.py
 ```
 
-### Command-line mode (legacy)
+### Command-line mode
 
 ```sh
-python3 xalive_new.py "/path/to/video.mp4"
+python3 xalive.py "/path/to/video.mp4"
 ```
 
 ---

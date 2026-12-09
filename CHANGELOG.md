@@ -23,7 +23,8 @@
 
 ### Note on Packaging
 
-- **Debian (.deb) and AppImage packages not built locally** — the build environment lacks `dpkg-deb` and `appimage-builder`. These will be built automatically by the GitHub Actions release workflow when the `v1.4.0` tag is pushed. The Arch package (`xalive-1.4.0-1-any.pkg.tar.zst`) was built successfully.
+- The Debian package (`xalive_1.4.0_all.deb`) and the Arch package (`xalive-1.4.0-1-any.pkg.tar.zst`) are attached to the `v1.4.0` release. The `.deb` can be assembled without `dpkg-deb` through `packaging/build_deb.py`, so it also builds on Arch hosts.
+- The AppImage is not part of this release: `appimage-builder` is not available on the build host. It can still be produced with `packaging/build-appimage.sh 1.4.0` on a Debian/Ubuntu machine.
 
 ## 1.3.0 — 2026-12-06
 

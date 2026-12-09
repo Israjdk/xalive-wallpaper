@@ -35,7 +35,7 @@ dev = [
 ]
 
 [project.scripts]
-xalive = "xalive_new:main"
+xalive = "xalive:main"
 
 [tool.ruff]
 line-length = 100

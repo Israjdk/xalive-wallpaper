@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds xalive_<version>_all.deb and xalive-<version>-1-any.pkg.tar.zst into ./dist.
-# Needs dpkg-deb, fakeroot, zstd and tar. Usage: packaging/build.sh <version>
+# Needs fakeroot, zstd and tar; dpkg-deb is used when available, otherwise
+# packaging/build_deb.py assembles the .deb. Usage: packaging/build.sh <version>
 set -eu
 
 VERSION="${1:?usage: packaging/build.sh <version>}"
@@ -21,7 +22,7 @@ stage() {
     cp "$ROOT/LICENSE" "$dest/usr/share/doc/xalive/copyright"
     cat > "$dest/usr/bin/xalive" <<'EOF'
 #!/bin/sh
-exec python3 /usr/lib/xalive/xalive_new.py "$@"
+exec python3 /usr/lib/xalive/xalive.py "$@"
 EOF
     chmod 755 "$dest/usr/bin/xalive"
     cat > "$dest/usr/share/applications/xalive.desktop" <<'EOF'
@@ -59,7 +60,11 @@ Description: Animated video wallpaper for X11 (XFCE)
  Plays videos with mpv as the desktop wallpaper, draws its own desktop
  icon layer, pauses with maximized windows and can download wallpapers.
 EOF
-fakeroot dpkg-deb --build -Zxz "$DEB" "$DIST/xalive_${VERSION}_all.deb" >/dev/null
+if command -v dpkg-deb >/dev/null 2>&1; then
+    fakeroot dpkg-deb --build -Zxz "$DEB" "$DIST/xalive_${VERSION}_all.deb" >/dev/null
+else
+    python3 "$ROOT/packaging/build_deb.py" "$DEB" "$DIST/xalive_${VERSION}_all.deb"
+fi
 
 # Arch Linux (prebuilt package, installable with pacman -U)
 ARCH="$WORK/arch"

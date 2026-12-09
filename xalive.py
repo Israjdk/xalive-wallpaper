@@ -496,6 +496,7 @@ class XfceIconLayer:
         icon_size=48,
         icon_positions=None,
         on_positions_changed=None,
+        icons_visible=True,
     ):
         self.Gtk = Gtk
         self.Gdk = Gdk
@@ -529,6 +530,9 @@ class XfceIconLayer:
         self.icon_size = icon_size
         self.icon_positions = icon_positions if icon_positions is not None else {}
         self.on_positions_changed = on_positions_changed
+        # The layer can stay alive with no icons so right-click keeps working
+        # when the user hides the desktop icons.
+        self.icons_visible = bool(icons_visible)
         self.icon_widgets = {}
         self.screen_width = 0
         self.screen_height = 0
@@ -648,10 +652,18 @@ class XfceIconLayer:
             raise RuntimeError(f'Could not change XFCE desktop icon style: {message}')
 
     def hide_native_icons(self):
-        self.original_style = self.query_style()
-        self.style_was_missing = self.original_style is None
-        if self.original_style != 0:
-            self.set_style(0, create=self.style_was_missing)
+        current_style = self.query_style()
+        self.style_was_missing = current_style is None
+        # Style 0 also disables xfdesktop's background menu. If we inherited
+        # it (for example from a previous crash), come back to a usable style
+        # when this layer is removed instead of keeping the desktop without
+        # icons or right-click.
+        self.original_style = 1 if current_style == 0 else current_style
+        if current_style == 0:
+            # Already hidden. Avoid touching xfconf again: xfdesktop re-raises
+            # its window when the style changes, which can cover a scene.
+            return
+        self.set_style(0, create=self.style_was_missing)
 
     def restore_native_icons(self):
         try:
@@ -725,6 +737,14 @@ class XfceIconLayer:
             return None
 
     def refresh(self):
+        if not self.icons_visible:
+            if self.icon_widgets:
+                for widget in self.icon_widgets.values():
+                    self.fixed.remove(widget)
+                self.icon_widgets.clear()
+                self.paths = []
+                self.apply_input_shape()
+            return self.GLib.SOURCE_CONTINUE
         try:
             current_paths = sorted(
                 (path for path in self.desktop_path.iterdir() if not path.name.startswith('.')),
@@ -828,6 +848,22 @@ class XfceIconLayer:
 
     def set_click_through(self, enabled):
         self.click_through = bool(enabled)
+        self.apply_input_shape()
+
+    def set_icons_visible(self, enabled):
+        """Show or hide the icons without recreating the layer/window."""
+        enabled = bool(enabled)
+        if self.icons_visible == enabled:
+            return
+        self.icons_visible = enabled
+        if not enabled:
+            for widget in self.icon_widgets.values():
+                self.fixed.remove(widget)
+            self.icon_widgets.clear()
+            self.paths = []
+        else:
+            self.paths = []
+            self.refresh()
         self.apply_input_shape()
 
     def launch_path(self, path):
@@ -1459,7 +1495,9 @@ class WallpaperController:
         try:
             self.build_layers(video, fit, audio, preferences, start_positions=start_positions)
 
-            if preferences.data['show_icons'] and XfceIconLayer.available():
+            # Keep an icon layer even when icons are hidden: it also provides
+            # the desktop right-click menu over the wallpaper.
+            if XfceIconLayer.available():
                 self.create_icon_layer(preferences)
             else:
                 for window in self.windows:
@@ -1477,7 +1515,7 @@ class WallpaperController:
             self.stop()
             raise
 
-    def create_icon_layer(self, preferences, layers=None, click_through=None):
+    def create_icon_layer(self, preferences, layers=None, click_through=None, icons_visible=None):
         desktop_window = XfceIconLayer.find_xfdesktop_window(self.display, self.GdkX11)
         # A web wallpaper replaces the mpv windows, so the icon layer has to be
         # stacked over whichever layers are currently painting the background.
@@ -1495,6 +1533,11 @@ class WallpaperController:
             icon_size=self.icon_size,
             icon_positions=preferences.data['icon_positions'],
             on_positions_changed=preferences.save,
+            icons_visible=(
+                bool(preferences.data.get('show_icons', True))
+                if icons_visible is None
+                else bool(icons_visible)
+            ),
         )
         self.icon_layer = icon_layer
         self.desktop_window = desktop_window
@@ -1654,8 +1697,7 @@ class WallpaperController:
             and screen.is_composited()
             and icon_size == self.icon_size
             and self.layout_signature() == self.layout
-            and (preferences.data['show_icons'] and XfceIconLayer.available())
-            == (self.icon_layer is not None)
+            and (self.icon_layer is not None or not XfceIconLayer.available())
         )
 
     def crossfade(self, video, fit, audio, preferences, start_positions=None):
@@ -1998,8 +2040,6 @@ class WallpaperController:
     def watch_desktop(self):
         if self.restarting or self.last_start is None or shutil.which('xfconf-query') is None:
             return
-        if not self.last_start[3].data['show_icons']:
-            return
         alive = XfceIconLayer.xfdesktop_is_running()
         if not alive:
             XfceIconLayer.ensure_xfdesktop()
@@ -2103,6 +2143,7 @@ class WallpaperApp:
         self.scene_process_areas = {}
         self.scene_window_areas = {}
         self.scene_desktop_xid = 0
+        self.scene_desktop_hidden = False
         self.scene_geometry_deadline = 0.0
         self.scene_geometry_timer_id = None
         self.scene_last_stack_fix = 0.0
@@ -5097,6 +5138,7 @@ class WallpaperApp:
             if generation != self.generations[key]:
                 return
             try:
+                item_key = str(item_key)
                 if item_key.startswith('web:'):
                     self._generate_web_thumbnail(item_key[4:], image, cache_enabled, key, generation)
                 elif item_key.startswith('scene:'):
@@ -5107,7 +5149,8 @@ class WallpaperApp:
                 continue
 
     def _generate_video_thumbnail(self, video_key, image, cache_enabled, key, generation):
-        video = Path(video_key[6:])  # Remove 'video:' prefix
+        # Callers may pass either 'video:/path' or a plain path.
+        video = Path(video_key[6:]) if video_key.startswith('video:') else Path(video_key)
         targets = self.thumbnail_paths(video)
         if cache_enabled and all(path.exists() for path in targets):
             frame_data = [path.read_bytes() for path in targets]
@@ -5422,7 +5465,7 @@ class WallpaperApp:
         threading.Thread(
             target=self.generate_thumbnails,
             args=(
-                [(self.video, self.selected_preview)],
+                [('video:' + str(self.video), self.selected_preview)],
                 'selection',
                 generation,
                 self.preferences.data['preview_cache'],
@@ -6053,6 +6096,9 @@ class WallpaperApp:
         self.scene_processes = []
         self.scene_wallpaper_running = False
         self.scene_paused = False
+        if getattr(self, 'scene_desktop_hidden', False):
+            # Bring xfdesktop back before restoring the native icon style.
+            self.set_scene_desktop_hidden(False)
         if getattr(self, 'scene_icon_layer', None) is not None:
             if getattr(self.controller, 'icon_layer', None) is self.scene_icon_layer:
                 self.remove_icon_layer()
@@ -6264,6 +6310,41 @@ class WallpaperApp:
         except (OSError, RuntimeError):
             return None
 
+    def set_scene_desktop_hidden(self, hidden):
+        """Hide xfdesktop while a scene paints, so the scene is not covered.
+
+        xfwm4 keeps xfdesktop above the renderer window when both are tagged as
+        desktop windows. Unmapping xfdesktop is the only reliable way to expose
+        the scene; the icon layer keeps providing icons and the desktop menu.
+        """
+        hidden = bool(hidden)
+        if bool(getattr(self, 'scene_desktop_hidden', False)) == hidden:
+            return
+        controller = self.controller
+        desktop = getattr(controller, 'desktop_window', None)
+        if desktop is None:
+            desktop = self.find_scene_desktop_window()
+            if desktop is not None:
+                controller.desktop_window = desktop
+        if desktop is None:
+            return
+        try:
+            if hidden:
+                desktop.hide()
+            else:
+                desktop.show()
+            # During shutdown the GTK loop is already leaving; flush/sync so
+            # xfdesktop is mapped again before the process exits.
+            display = getattr(self.controller, 'display', None)
+            if display is not None:
+                display.flush()
+                sync = getattr(display, 'sync', None)
+                if sync is not None:
+                    sync()
+        except Exception:  # pragma: no cover - the window can vanish
+            return
+        self.scene_desktop_hidden = hidden
+
     def finalize_scene_windows(self):
         self.scene_finalize_timer_id = None
         if not getattr(self, 'scene_wallpaper_running', False) or not self.scene_window_ids:
@@ -6294,25 +6375,32 @@ class WallpaperApp:
                 with contextlib.suppress(Exception):
                     layer.get_window().restack(desktop_window, True)
 
-        if (
-            layers
-            and self.preferences.data.get('show_icons', True)
-            and XfceIconLayer.available()
-        ):
+        if layers and XfceIconLayer.available():
             try:
+                # The scene layer keeps input enabled so a right-click on the
+                # background opens Xalive's desktop menu. linux-wallpaperengine
+                # reads the pointer position for parallax without needing the
+                # click events themselves.
                 self.controller.create_icon_layer(
-                    self.preferences, layers=layers, click_through=True
+                    self.preferences, layers=layers, click_through=False
                 )
                 self.scene_icon_layer = self.controller.icon_layer
                 desktop_window = getattr(self.controller, 'desktop_window', desktop_window)
             except (OSError, RuntimeError) as error:
                 self.controller.icon_layer_error = str(error)
 
-        # Hiding the native icons makes xfdesktop repaint; lift the scene again.
-        for layer in layers:
-            if desktop_window is not None:
-                with contextlib.suppress(Exception):
-                    layer.get_window().restack(desktop_window, True)
+        if getattr(self.controller, 'icon_layer', None) is not None:
+            # xfwm4 may keep xfdesktop over the scene when the icon style
+            # changes; unmapping it leaves the icon layer in charge.
+            self.set_scene_desktop_hidden(True)
+
+        # Hiding the native icons makes xfdesktop repaint; lift the scene again
+        # when the desktop window is still in use.
+        if not getattr(self, 'scene_desktop_hidden', False):
+            for layer in layers:
+                if desktop_window is not None:
+                    with contextlib.suppress(Exception):
+                        layer.get_window().restack(desktop_window, True)
 
         self.restore_scene_focus()
         return False
@@ -6398,6 +6486,41 @@ class WallpaperApp:
                     add=False,
                 )
 
+    def ensure_scene_icon_layer(self, layers=None):
+        """Create or update the icon layer while a scene is running."""
+        if layers is None:
+            layers = getattr(self, 'scene_layer_windows', [])
+        if not layers or not XfceIconLayer.available():
+            return
+        visible = bool(self.preferences.data.get('show_icons', True))
+        layer = getattr(self, 'scene_icon_layer', None)
+        if layer is None or layer is not getattr(self.controller, 'icon_layer', None):
+            was_hidden = bool(getattr(self, 'scene_desktop_hidden', False))
+            if was_hidden:
+                # find_xfdesktop_window() uses wmctrl, which does not list an
+                # unmapped desktop window.
+                self.set_scene_desktop_hidden(False)
+            try:
+                self.controller.create_icon_layer(
+                    self.preferences,
+                    layers=layers,
+                    click_through=False,
+                    icons_visible=visible,
+                )
+                self.scene_icon_layer = self.controller.icon_layer
+            except (OSError, RuntimeError) as error:
+                self.controller.icon_layer_error = str(error)
+                return
+            layer = self.scene_icon_layer
+            if was_hidden:
+                self.set_scene_desktop_hidden(True)
+        layer.wallpaper_windows = layers
+        layer.set_icons_visible(visible)
+        layer.set_click_through(False)
+        if getattr(self.controller, 'icon_layer', None) is not None:
+            self.set_scene_desktop_hidden(True)
+        self.restore_scene_stacking()
+
     def restore_scene_stacking(self):
         """Keep xfdesktop < scene < icon layer < normal windows."""
         layers = getattr(self, 'scene_layer_windows', [])
@@ -6420,8 +6543,9 @@ class WallpaperApp:
         if not scene_xids:
             return
 
-        desktop = getattr(self, 'scene_desktop_xid', 0)
-        if desktop not in stack:
+        hidden = bool(getattr(self, 'scene_desktop_hidden', False))
+        desktop = 0 if hidden else getattr(self, 'scene_desktop_xid', 0)
+        if not hidden and desktop not in stack:
             desktop_window = getattr(self.controller, 'desktop_window', None)
             if desktop_window is not None:
                 with contextlib.suppress(Exception):
@@ -6764,19 +6888,20 @@ class WallpaperApp:
                 gdk_window.set_group(gdk_window)
             detach_from_app(window)
 
-        show_icons = (
-            self.preferences.data.get('show_icons', True)
-            and XfceIconLayer.available()
-        )
-        if show_icons:
-            if controller.icon_layer is not None:
-                # Reuse the DOCK layer instead of creating a second one.
-                controller.icon_layer.wallpaper_windows = layers
-            else:
-                try:
-                    controller.create_icon_layer(self.preferences)
-                except (OSError, RuntimeError) as error:
-                    controller.icon_layer_error = str(error)
+        # Keep the layer alive even with icons hidden so right-click on the
+        # page can still open Xalive's desktop menu.
+        visible = bool(self.preferences.data.get('show_icons', True))
+        if controller.icon_layer is not None:
+            # Reuse the DOCK layer instead of creating a second one.
+            controller.icon_layer.wallpaper_windows = layers
+            controller.icon_layer.set_icons_visible(visible)
+        elif XfceIconLayer.available():
+            try:
+                controller.create_icon_layer(
+                    self.preferences, icons_visible=visible
+                )
+            except (OSError, RuntimeError) as error:
+                controller.icon_layer_error = str(error)
         if controller.icon_layer is not None:
             # Only the icons catch the pointer; the rest goes to the web page.
             controller.icon_layer.set_click_through(True)
@@ -7187,14 +7312,31 @@ class WallpaperApp:
         self.preferences.save()
         self.icon_size_box.set_sensitive(enabled)
         if self.controller.running:
-            self.controller.restart()
-        elif getattr(self, 'web_wallpaper_running', False):
-            if enabled:
-                self.place_web_layers()
+            layer = self.controller.icon_layer
+            if layer is not None:
+                layer.set_icons_visible(enabled)
             else:
-                # Removing the icon layer reveals the page; raising the BELOW
-                # windows here would make xfwm4 put them over the panel.
-                self.remove_icon_layer()
+                # The layer could not be created when the video started
+                # (xfdesktop restarting); rebuild it now so right-click works
+                # even when the icons stay hidden.
+                self.controller.restart()
+            return
+        if getattr(self, 'web_wallpaper_running', False):
+            # The page needs the icon layer for its right-click menu even
+            # when no icons are shown, so update it in place.
+            self.place_web_layers()
+            return
+        if getattr(self, 'scene_wallpaper_running', False):
+            layer = getattr(self, 'scene_icon_layer', None)
+            if layer is None and getattr(self.controller, 'icon_layer', None) is not None:
+                layer = self.controller.icon_layer
+                self.scene_icon_layer = layer
+            if layer is not None:
+                layer.set_icons_visible(enabled)
+                layer.set_click_through(False)
+            else:
+                # Rebuild a missing layer; it is also the desktop menu.
+                self.ensure_scene_icon_layer()
 
     def on_language_changed(self, combo):
         self.preferences.data['language'] = combo.get_active_id()
@@ -7340,6 +7482,14 @@ class WallpaperApp:
         self.update_running_state()
 
     def quit_app(self, *_args):
+        # Restore xfdesktop's icons/menu before leaving; otherwise the icon
+        # layer disappears but the native style stays hidden.
+        if (
+            self.controller.running
+            or getattr(self, 'web_wallpaper_running', False)
+            or getattr(self, 'scene_wallpaper_running', False)
+        ):
+            self.stop_wallpaper()
         if self.Gtk.main_level() > 0:
             self.Gtk.main_quit()
 

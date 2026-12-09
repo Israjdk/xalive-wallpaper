@@ -40,7 +40,7 @@ find "$APP_DIR" -type f -name '*.pyc' -delete
 
 cat > "$BIN" <<EOF
 #!/bin/sh
-exec python3 "$APP_DIR/xalive_new.py" "\$@"
+exec python3 "$APP_DIR/xalive.py" "\$@"
 EOF
 chmod +x "$BIN"
 

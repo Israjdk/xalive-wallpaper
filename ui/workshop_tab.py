@@ -570,7 +570,7 @@ class WorkshopTab:
         title_label = Gtk.Label(label=display_title)
         title_label.set_max_width_chars(22)
         title_label.set_ellipsize(Pango.EllipsizeMode.END)
-        title_label.set_tooltip_text(title)
+        title_label.set_tooltip_text(str(title))
         card.pack_start(title_label, False, False, 0)
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -754,14 +754,16 @@ class WorkshopTab:
             if assets.is_dir():
                 return str(assets)
         return ''
+
+    def on_library_selected(self, flow):
         selected = flow.get_selected_children()
         if selected:
             card = selected[0].get_child()
             self.workshop_delete_button.set_sensitive(True)
+            if hasattr(self, 'on_library_selected_callback'):
+                self.on_library_selected_callback(card)
         else:
             self.workshop_delete_button.set_sensitive(False)
-        if hasattr(self, 'on_library_selected_callback'):
-            self.on_library_selected_callback(card)
 
     def on_favorite_toggled(self, button, video_path):
         favs = self.preferences.data['favorites']
